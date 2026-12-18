@@ -94,6 +94,7 @@ function initDemoDbIfNeeded() {
         ].join('\n'),
         pinned: true,
         archived: false,
+        is_private: false,
         created_at: earlier,
         updated_at: now,
       },
@@ -111,6 +112,7 @@ function initDemoDbIfNeeded() {
         ].join('\n'),
         pinned: false,
         archived: false,
+        is_private: false,
         created_at: earlier,
         updated_at: earlier,
       },
@@ -126,6 +128,7 @@ function initDemoDbIfNeeded() {
         ].join('\n'),
         pinned: true,
         archived: false,
+        is_private: false,
         created_at: earlier,
         updated_at: now,
       },
@@ -139,16 +142,19 @@ function saveDemoDb(db) {
   localStorage.setItem(STORAGE_KEYS.DEMO_DB, JSON.stringify(db));
 }
 
-function attachDemoOwnerNames(db, memos) {
+function attachDemoOwnerNames(db, memos, viewerUserId) {
   const map = {};
   db.users.forEach((u) => {
     map[u.user_id] = u.display_name;
   });
   return sortMemos(
-    memos.map((m) => ({
-      ...m,
-      owner_name: map[m.owner_id] || '',
-    }))
+    memos
+      .filter((m) => !m.is_private || m.owner_id === viewerUserId)
+      .map((m) => ({
+        ...m,
+        is_private: Boolean(m.is_private),
+        owner_name: map[m.owner_id] || '',
+      }))
   );
 }
 
@@ -192,6 +198,7 @@ async function callDemoApi(payload) {
         content: `${displayName}さんのメモ帳です。\n\n- [ ] 最初の備忘録を書いてみる`,
         pinned: false,
         archived: false,
+        is_private: false,
         created_at: now,
         updated_at: now,
       };
@@ -201,7 +208,7 @@ async function callDemoApi(payload) {
       return {
         ok: true,
         user,
-        memos: attachDemoOwnerNames(db, db.memos),
+        memos: attachDemoOwnerNames(db, db.memos, user.user_id),
       };
     }
 
@@ -219,7 +226,7 @@ async function callDemoApi(payload) {
           last_memo_id: user.last_memo_id,
           last_opened_at: user.last_opened_at,
         },
-        memos: attachDemoOwnerNames(db, db.memos),
+        memos: attachDemoOwnerNames(db, db.memos, user.user_id),
       };
     }
 
@@ -233,6 +240,12 @@ async function callDemoApi(payload) {
 
       if (idx >= 0) {
         const originalOwnerId = db.memos[idx].owner_id || user.user_id;
+        const existingPrivate = Boolean(db.memos[idx].is_private);
+        if (existingPrivate && originalOwnerId !== user.user_id) {
+          return { ok: false, error: 'FORBIDDEN' };
+        }
+        const nextPrivate =
+          originalOwnerId === user.user_id ? Boolean(m.is_private) : existingPrivate;
         const updated = {
           ...db.memos[idx],
           owner_id: originalOwnerId,
@@ -240,6 +253,7 @@ async function callDemoApi(payload) {
           content: m.content,
           pinned: Boolean(m.pinned),
           archived: Boolean(m.archived),
+          is_private: nextPrivate,
           updated_at: now,
         };
         db.memos[idx] = updated;
@@ -256,6 +270,7 @@ async function callDemoApi(payload) {
         content: m.content || '',
         pinned: Boolean(m.pinned),
         archived: Boolean(m.archived),
+        is_private: Boolean(m.is_private),
         created_at: now,
         updated_at: now,
       };
@@ -411,6 +426,10 @@ const el = {
 
   saveStatus: document.getElementById('save-status'),
   editorActions: document.getElementById('editor-actions'),
+  privacyBtn: document.getElementById('privacy-btn'),
+  privacyLabel: document.getElementById('privacy-label'),
+  privacyIconShared: document.getElementById('privacy-icon-shared'),
+  privacyIconPrivate: document.getElementById('privacy-icon-private'),
   modeToggleBtn: document.getElementById('mode-toggle-btn'),
   modeToggleLabel: document.getElementById('mode-toggle-label'),
   checklistProgress: document.getElementById('checklist-progress'),
@@ -793,6 +812,7 @@ async function createNewMemo() {
     content: '',
     pinned: false,
     archived: false,
+    is_private: false,
     created_at: now,
     updated_at: now,
   };
@@ -868,6 +888,7 @@ async function flushSave({ force = false } = {}) {
     content: memo.content,
     pinned: Boolean(memo.pinned),
     archived: Boolean(memo.archived),
+    is_private: Boolean(memo.is_private),
     base_updated_at: memo.updated_at || '',
     force,
   };
@@ -886,6 +907,7 @@ async function flushSave({ force = false } = {}) {
         current.created_at = res.memo.created_at;
         current.owner_id = res.memo.owner_id;
         current.owner_name = res.memo.owner_name || current.owner_name;
+        current.is_private = Boolean(res.memo.is_private);
       } else {
         replaceMemoInState(res.memo);
       }
@@ -931,6 +953,26 @@ async function togglePin() {
   renderMemoList();
   renderEditorToolbar(memo);
   showToast(memo.pinned ? '★ ピン留めしました' : 'ピン留めを解除しました');
+  await flushSave();
+}
+
+async function togglePrivacy() {
+  const memo = getActiveMemo();
+  if (!memo || memo.archived || !state.session) return;
+  if (memo.owner_id !== state.session.user_id) return;
+
+  memo.is_private = !memo.is_private;
+  state.dirty = true;
+
+  // 「全員」タブ表示中に自分のみへ切り替えた場合は「自分」タブへ自動移動
+  if (memo.is_private && state.filter === 'all') {
+    state.filter = 'mine';
+    renderFilterTabs();
+  }
+
+  renderMemoList();
+  renderEditorToolbar(memo);
+  showToast(memo.is_private ? '🔒 自分のみの非公開にしました' : '🌐 全員に共有しました');
   await flushSave();
 }
 
@@ -1210,7 +1252,7 @@ function renderFilterTabs() {
 function getPoolByFilter(filterName) {
   const userId = state.session ? state.session.user_id : '';
   if (filterName === 'trash') return state.memos.filter((m) => m.archived);
-  if (filterName === 'all') return state.memos.filter((m) => !m.archived);
+  if (filterName === 'all') return state.memos.filter((m) => !m.archived && !m.is_private);
   return state.memos.filter((m) => !m.archived && m.owner_id === userId);
 }
 
@@ -1263,6 +1305,15 @@ function renderMemoList() {
       pin.className = 'memo-item-pin';
       pin.textContent = '★';
       top.appendChild(pin);
+    }
+
+    if (m.is_private) {
+      const lock = document.createElement('span');
+      lock.className = 'memo-item-lock';
+      lock.title = '自分のみ（非公開）';
+      lock.innerHTML =
+        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+      top.appendChild(lock);
     }
 
     const title = document.createElement('span');
@@ -1357,6 +1408,18 @@ function renderEditorToolbar(memo) {
   const isInteractive = state.viewMode === 'interactive';
   el.modeToggleBtn.classList.toggle('active', isInteractive);
   el.modeToggleLabel.textContent = isInteractive ? '編集に戻る' : 'チェック操作';
+
+  const isOwner = Boolean(state.session && memo.owner_id === state.session.user_id);
+  const showPrivacy = isOwner && !memo.archived;
+  el.privacyBtn.classList.toggle('hidden', !showPrivacy);
+  if (showPrivacy) {
+    const isPriv = Boolean(memo.is_private);
+    el.privacyBtn.classList.toggle('is-private', isPriv);
+    el.privacyBtn.setAttribute('aria-pressed', String(isPriv));
+    el.privacyLabel.textContent = isPriv ? '自分のみ' : '共有中';
+    el.privacyIconShared.classList.toggle('hidden', isPriv);
+    el.privacyIconPrivate.classList.toggle('hidden', !isPriv);
+  }
 
   el.pinBtn.classList.toggle('active-star', Boolean(memo.pinned));
   el.pinBtn.setAttribute('aria-pressed', String(Boolean(memo.pinned)));
@@ -1598,6 +1661,7 @@ function bindEvents() {
     state.viewMode = state.viewMode === 'edit' ? 'interactive' : 'edit';
     renderEditor();
   });
+  el.privacyBtn.addEventListener('click', togglePrivacy);
   el.insertCheckBtn.addEventListener('click', insertChecklistLine);
   el.pinBtn.addEventListener('click', togglePin);
   el.copyBtn.addEventListener('click', copyFullMemo);

@@ -1,12 +1,13 @@
 /**
  * 共有メモ帳・備忘録アプリ — Google Apps Script Web API バックエンド
- * （全メモ共有・パスコード不要・最後に開いたメモのみユーザー別に記憶）
+ * （基本は全員共有・メモごとに「自分のみ非公開」切替可・パスコード不要・最終オープンメモをユーザー別記憶）
  *
  * 【更新デプロイ手順】
  * 1. Apps Script エディタの Code.gs をこの内容で上書きして保存
  * 2. 右上「デプロイ」→「デプロイを管理」→ 右上の鉛筆アイコン（編集）
  * 3. バージョンを「新バージョン」に変更して「デプロイ」をクリック
  *    ※ 既存のウェブアプリURL（/exec）のまま即反映されます！
+ *    ※ 既存Memosシートへの is_private 列追加も自動で行われます。
  */
 
 const SHEET_USERS = 'Users';
@@ -31,10 +32,11 @@ const MEMO_HEADERS = [
   'archived',
   'created_at',
   'updated_at',
+  'is_private',
 ];
 
 /**
- * 初回セットアップ用関数（既存シートがある場合はそのまま活かします）
+ * 初回セットアップ用関数（既存シートがある場合はそのまま活かし、不足列のみ補完します）
  */
 function setupSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -68,6 +70,9 @@ function setupSheets() {
     memosSheet.setColumnWidth(6, 90);
     memosSheet.setColumnWidth(7, 190);
     memosSheet.setColumnWidth(8, 190);
+    memosSheet.setColumnWidth(9, 100);
+  } else {
+    ensureMemoSchema_(memosSheet);
   }
 
   if (usersSheet.getLastRow() === 1) {
@@ -81,21 +86,42 @@ function setupSheets() {
       'user_a',
       'はじめに（共有備忘録の使い方）',
       [
-        '全員で共有できるメモ帳・備忘録です。',
+        '基本は全員で共有できるメモ帳・備忘録です。',
         '',
         '【ポイント】',
-        '- [x] メモは全員で共有して自由に編集できます',
-        '- [ ] 最後に開いたメモだけはユーザーごとに自動記憶されます',
-        '- [ ] よく使うメモは★ピン留めして上に固定しましょう',
+        '- [x] メモは基本「全員に共有」で作成されます',
+        '- [ ] 自分だけにしたいメモは右上の「共有中 / 自分のみ」ボタンで切替できます',
+        '- [ ] 最後に開いたメモはユーザーごとに自動記憶されます',
       ].join('\n'),
       true,
       false,
       now,
       now,
+      false,
     ]);
   }
 
   Logger.log('セットアップ完了: Users / Memos シートを確認してください。');
+}
+
+/**
+ * 既存の Memos シートに is_private 列が無い場合は自動で9列目に追加する
+ */
+function ensureMemoSchema_(memosSheet) {
+  const lastCol = memosSheet.getLastColumn();
+  if (lastCol < 1 || memosSheet.getLastRow() < 1) return;
+  const headers = memosSheet.getRange(1, 1, 1, lastCol).getValues()[0].map((h) => String(h).trim());
+  if (headers.indexOf('is_private') === -1) {
+    const newCol = lastCol + 1;
+    const cell = memosSheet.getRange(1, newCol);
+    cell
+      .setValue('is_private')
+      .setBackground('#0f766e')
+      .setFontColor('#ffffff')
+      .setFontWeight('bold')
+      .setVerticalAlignment('middle');
+    memosSheet.setColumnWidth(newCol, 100);
+  }
 }
 
 function formatHeaderRow_(sheet, numCols, bgHex) {
@@ -118,7 +144,7 @@ function doGet(e) {
       return jsonResponse_({
         ok: true,
         service: 'shared-memo-sheet-api',
-        version: '2.0.0',
+        version: '2.1.0',
         timestamp: new Date().toISOString(),
       });
     }
@@ -145,7 +171,7 @@ function doPost(e) {
         return jsonResponse_({
           ok: true,
           service: 'shared-memo-sheet-api',
-          version: '2.0.0',
+          version: '2.1.0',
           timestamp: new Date().toISOString(),
         });
       case 'listUsers':
@@ -197,6 +223,7 @@ function handleRegisterUser_(payload) {
 
   const usersSheet = getRequiredSheet_(SHEET_USERS);
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
+  ensureMemoSchema_(memosSheet);
   const existingUsers = readTable_(usersSheet);
 
   const duplicate = existingUsers.find(
@@ -209,17 +236,16 @@ function handleRegisterUser_(payload) {
   const now = new Date().toISOString();
   const userId = generateId_('usr');
 
-  // 既存の共有メモがあれば先頭を初期表示メモに、無ければ最初のメモを作成
-  let allMemos = getAllMemos_();
-  let activeMemos = allMemos.filter((m) => !m.archived);
+  let visibleMemos = getVisibleMemosForUser_(userId);
+  let activeMemos = visibleMemos.filter((m) => !m.archived);
   let initialMemoId = activeMemos.length > 0 ? activeMemos[0].memo_id : '';
 
   if (!initialMemoId) {
     initialMemoId = generateId_('memo');
     const welcomeContent = [
-      '全員で共有できるメモ帳・備忘録です。',
+      '基本は全員で共有できるメモ帳・備忘録です。',
       '',
-      '- [ ] よく使うメモを★ピン留めする',
+      '- [ ] 自分だけにしたいメモは右上の「共有中 / 自分のみ」で切替できます',
       '- [ ] 備忘録やURLを書き留める',
     ].join('\n');
 
@@ -232,6 +258,7 @@ function handleRegisterUser_(payload) {
       false,
       now,
       now,
+      false,
     ]);
   }
 
@@ -245,7 +272,7 @@ function handleRegisterUser_(payload) {
     now,
   ]);
 
-  allMemos = getAllMemos_();
+  visibleMemos = getVisibleMemosForUser_(userId);
 
   return {
     ok: true,
@@ -256,7 +283,7 @@ function handleRegisterUser_(payload) {
       last_memo_id: initialMemoId,
       last_opened_at: now,
     },
-    memos: allMemos,
+    memos: visibleMemos,
   };
 }
 
@@ -267,7 +294,7 @@ function handleBootstrap_(payload) {
     return { ok: false, error: 'USER_NOT_FOUND' };
   }
 
-  const memos = getAllMemos_();
+  const memos = getVisibleMemosForUser_(userId);
   return {
     ok: true,
     user,
@@ -289,16 +316,29 @@ function handleSaveMemo_(payload) {
   const content = String(memo.content != null ? memo.content : '');
   const pinned = Boolean(memo.pinned);
   const archived = Boolean(memo.archived);
+  const requestedPrivate = Boolean(memo.is_private);
   const baseUpdatedAt = String(memo.base_updated_at || '');
   const force = Boolean(memo.force);
 
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
+  ensureMemoSchema_(memosSheet);
   const rows = readTableWithRowIndex_(memosSheet);
   const existing = rows.find((r) => String(r.data.memo_id) === memoId);
   const now = new Date().toISOString();
   const userNameMap = buildUserNameMap_();
 
   if (existing) {
+    const originalOwnerId = String(existing.data.owner_id || userId).trim();
+    const existingPrivate = parseBool_(existing.data.is_private);
+
+    // 他人の非公開メモは編集不可
+    if (existingPrivate && originalOwnerId !== userId) {
+      return { ok: false, error: 'FORBIDDEN' };
+    }
+
+    // 公開/非公開の切替は本来の持ち主のみ許可（他人が追記しても元の公開設定を維持）
+    const nextPrivate = originalOwnerId === userId ? requestedPrivate : existingPrivate;
+
     const serverUpdatedAt = String(existing.data.updated_at || '');
     if (!force && baseUpdatedAt && serverUpdatedAt && baseUpdatedAt !== serverUpdatedAt) {
       return {
@@ -309,8 +349,6 @@ function handleSaveMemo_(payload) {
     }
 
     const createdAt = String(existing.data.created_at || now);
-    const originalOwnerId = String(existing.data.owner_id || userId).trim();
-    // 元の持ち主を維持しつつ内容を更新（他メンバーが追記しても持ち主の「自分」タブに残る）
     const rowValues = [
       memoId,
       originalOwnerId,
@@ -320,6 +358,7 @@ function handleSaveMemo_(payload) {
       archived,
       createdAt,
       now,
+      nextPrivate,
     ];
     memosSheet.getRange(existing.rowIndex, 1, 1, MEMO_HEADERS.length).setValues([rowValues]);
 
@@ -333,14 +372,25 @@ function handleSaveMemo_(payload) {
         content,
         pinned,
         archived,
+        is_private: nextPrivate,
         created_at: createdAt,
         updated_at: now,
       },
     };
   }
 
-  // 新規作成
-  const rowValues = [memoId, userId, title, content, pinned, archived, now, now];
+  // 新規作成（デフォルトは共有：is_private = false）
+  const rowValues = [
+    memoId,
+    userId,
+    title,
+    content,
+    pinned,
+    archived,
+    now,
+    now,
+    requestedPrivate,
+  ];
   memosSheet.appendRow(rowValues);
 
   return {
@@ -353,6 +403,7 @@ function handleSaveMemo_(payload) {
       content,
       pinned,
       archived,
+      is_private: requestedPrivate,
       created_at: now,
       updated_at: now,
     },
@@ -410,6 +461,11 @@ function handleDeleteMemoPermanent_(payload) {
     return { ok: true, deleted: false };
   }
 
+  const originalOwnerId = String(target.data.owner_id || '').trim();
+  if (parseBool_(target.data.is_private) && originalOwnerId !== userId) {
+    return { ok: false, error: 'FORBIDDEN' };
+  }
+
   memosSheet.deleteRow(target.rowIndex);
   return { ok: true, deleted: true, memo_id: memoId };
 }
@@ -445,13 +501,19 @@ function buildUserNameMap_() {
   return map;
 }
 
-function getAllMemos_() {
+/**
+ * 指定ユーザーに閲覧権限があるメモのみ返す
+ * - 共有メモ（is_private !== true）は全員に表示
+ * - 非公開メモ（is_private === true）は持ち主本人にのみ表示
+ */
+function getVisibleMemosForUser_(userId) {
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
   const rows = readTable_(memosSheet);
   const userNameMap = buildUserNameMap_();
   return rows
     .filter((r) => String(r.memo_id || '').trim() !== '')
     .map((r) => normalizeMemo_(r, userNameMap))
+    .filter((m) => !m.is_private || m.owner_id === userId)
     .sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       return String(b.updated_at).localeCompare(String(a.updated_at));
@@ -466,11 +528,16 @@ function normalizeMemo_(row, userNameMap) {
     owner_name: (userNameMap && userNameMap[ownerId]) || '',
     title: String(row.title != null ? row.title : ''),
     content: String(row.content != null ? row.content : ''),
-    pinned: row.pinned === true || String(row.pinned).toUpperCase() === 'TRUE',
-    archived: row.archived === true || String(row.archived).toUpperCase() === 'TRUE',
+    pinned: parseBool_(row.pinned),
+    archived: parseBool_(row.archived),
+    is_private: parseBool_(row.is_private),
     created_at: toIsoString_(row.created_at),
     updated_at: toIsoString_(row.updated_at),
   };
+}
+
+function parseBool_(val) {
+  return val === true || String(val || '').toUpperCase() === 'TRUE';
 }
 
 function toIsoString_(val) {

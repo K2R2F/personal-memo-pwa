@@ -807,6 +807,29 @@ textarea {
   color: #ffffff;
 }
 
+.toolbar-chip.privacy-chip.is-private {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: rgba(217, 119, 6, 0.5);
+  color: #b45309;
+}
+
+[data-theme="dark"] .toolbar-chip.privacy-chip.is-private {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fbbf24;
+}
+
+.memo-item-lock {
+  display: inline-flex;
+  align-items: center;
+  color: #d97706;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .memo-item-lock {
+  color: #fbbf24;
+}
+
 .checklist-pill {
   font-size: 0.72rem;
   padding: 1px 6px;
