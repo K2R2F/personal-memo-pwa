@@ -1,20 +1,16 @@
 /**
- * 個人別メモ帳・備忘録アプリ — Google Apps Script Web API バックエンド
+ * 共有メモ帳・備忘録アプリ — Google Apps Script Web API バックエンド
+ * （全メモ共有・パスコード不要・最後に開いたメモのみユーザー別に記憶）
  *
- * 【セットアップ手順】
- * 1. 別垢のGoogleスプレッドシートを作成（または既存を開く）
- * 2. メニュー「拡張機能」→「Apps Script」を開く
- * 3. このファイルの内容を Code.gs に丸ごと貼り付けて保存
- * 4. 関数選択プルダウンから「setupSheets」を選び「実行」（初回のみ権限承認）
- * 5. 右上「デプロイ」→「新しいデプロイ」→ 種類「ウェブアプリ」
- *    - 次のユーザーとして実行：自分
- *    - アクセスできるユーザー：全員
- * 6. 発行されたウェブアプリURLをフロントエンド（PWA）の設定に入力して完了
+ * 【更新デプロイ手順】
+ * 1. Apps Script エディタの Code.gs をこの内容で上書きして保存
+ * 2. 右上「デプロイ」→「デプロイを管理」→ 右上の鉛筆アイコン（編集）
+ * 3. バージョンを「新バージョン」に変更して「デプロイ」をクリック
+ *    ※ 既存のウェブアプリURL（/exec）のまま即反映されます！
  */
 
 const SHEET_USERS = 'Users';
 const SHEET_MEMOS = 'Memos';
-const PASSCODE_SALT = 'personal-memo-pwa-v1';
 
 const USER_HEADERS = [
   'user_id',
@@ -38,8 +34,7 @@ const MEMO_HEADERS = [
 ];
 
 /**
- * 初回セットアップ用関数（Apps Scriptエディタから1回実行してください）
- * Users / Memos シートを自動作成し、初期サンプルデータを投入します。
+ * 初回セットアップ用関数（既存シートがある場合はそのまま活かします）
  */
 function setupSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -52,7 +47,6 @@ function setupSheets() {
   if (usersSheet.getLastRow() === 0) {
     usersSheet.appendRow(USER_HEADERS);
     formatHeaderRow_(usersSheet, USER_HEADERS.length, '#1e293b');
-    // パスコード列(C列)とID列(A,D列)をテキスト書式にして先頭0落ちを防ぐ
     usersSheet.getRange('A:E').setNumberFormat('@');
     usersSheet.setColumnWidths(1, 7, 150);
   }
@@ -76,57 +70,25 @@ function setupSheets() {
     memosSheet.setColumnWidth(8, 190);
   }
 
-  // サンプルデータがまだ無ければ2名分を投入
   if (usersSheet.getLastRow() === 1) {
     const now = new Date().toISOString();
-    const memoAId = generateId_('memo');
-    const memoBId = generateId_('memo');
+    const memoId = generateId_('memo');
 
-    usersSheet.appendRow([
-      'user_a',
-      'メイン用',
-      hashPasscode_('user_a', '1234'),
-      memoAId,
-      now,
-      '#0f766e',
-      now,
-    ]);
-    usersSheet.appendRow([
-      'user_b',
-      'サブ用',
-      hashPasscode_('user_b', '5678'),
-      memoBId,
-      now,
-      '#4f46e5',
-      now,
-    ]);
+    usersSheet.appendRow(['user_a', 'メイン用', '', memoId, now, '#0f766e', now]);
 
     memosSheet.appendRow([
-      memoAId,
+      memoId,
       'user_a',
-      'はじめに（備忘録の使い方）',
+      'はじめに（共有備忘録の使い方）',
       [
-        'ここにメモや備忘録を自由に書き留められます。',
+        '全員で共有できるメモ帳・備忘録です。',
         '',
-        '【チェックリストの例】',
-        '- [x] スプレッドシートにAPIを設置する',
-        '- [ ] よく使うメモを★ピン留めする',
-        '- [ ] スマホのホーム画面に追加する',
-        '',
-        '※ 最後に開いていたメモはユーザーごとに自動記憶され、次回開くとすぐ続きから書けます。',
+        '【ポイント】',
+        '- [x] メモは全員で共有して自由に編集できます',
+        '- [ ] 最後に開いたメモだけはユーザーごとに自動記憶されます',
+        '- [ ] よく使うメモは★ピン留めして上に固定しましょう',
       ].join('\n'),
       true,
-      false,
-      now,
-      now,
-    ]);
-
-    memosSheet.appendRow([
-      memoBId,
-      'user_b',
-      'サブ用メモ帳',
-      'ユーザーを切り替えると、それぞれの最後に開いていたメモが独立して復元されます。\n\n- [ ] 買い物リスト\n- [ ] 読みたい本',
-      false,
       false,
       now,
       now,
@@ -155,8 +117,8 @@ function doGet(e) {
     if (action === 'ping') {
       return jsonResponse_({
         ok: true,
-        service: 'personal-memo-sheet-api',
-        version: '1.0.0',
+        service: 'shared-memo-sheet-api',
+        version: '2.0.0',
         timestamp: new Date().toISOString(),
       });
     }
@@ -171,7 +133,6 @@ function doGet(e) {
 
 /**
  * POST リクエストハンドラ
- * ※ フロントからは CORS Preflight 回避のため Content-Type: text/plain で JSON 文字列を送信する
  */
 function doPost(e) {
   try {
@@ -183,16 +144,16 @@ function doPost(e) {
       case 'ping':
         return jsonResponse_({
           ok: true,
-          service: 'personal-memo-sheet-api',
-          version: '1.0.0',
+          service: 'shared-memo-sheet-api',
+          version: '2.0.0',
           timestamp: new Date().toISOString(),
         });
       case 'listUsers':
         return jsonResponse_(handleListUsers_());
       case 'registerUser':
         return jsonResponse_(withLock_(() => handleRegisterUser_(payload)));
+      case 'selectUser':
       case 'login':
-        return jsonResponse_(handleLogin_(payload));
       case 'bootstrap':
         return jsonResponse_(handleBootstrap_(payload));
       case 'saveMemo':
@@ -228,21 +189,17 @@ function handleListUsers_() {
 
 function handleRegisterUser_(payload) {
   const displayName = String(payload.display_name || '').trim();
-  const rawPasscode = String(payload.passcode || '').trim();
   const avatarColor = String(payload.avatar_color || '#0f766e').trim();
 
   if (!displayName || displayName.length > 30) {
     return { ok: false, error: 'INVALID_DISPLAY_NAME' };
   }
-  if (!rawPasscode || rawPasscode.length < 4 || rawPasscode.length > 32) {
-    return { ok: false, error: 'INVALID_PASSCODE' };
-  }
 
   const usersSheet = getRequiredSheet_(SHEET_USERS);
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
-  const existing = readTable_(usersSheet);
+  const existingUsers = readTable_(usersSheet);
 
-  const duplicate = existing.find(
+  const duplicate = existingUsers.find(
     (u) => String(u.display_name || '').trim().toLowerCase() === displayName.toLowerCase()
   );
   if (duplicate) {
@@ -251,97 +208,69 @@ function handleRegisterUser_(payload) {
 
   const now = new Date().toISOString();
   const userId = generateId_('usr');
-  const authHash = hashPasscode_(userId, rawPasscode);
-  const firstMemoId = generateId_('memo');
+
+  // 既存の共有メモがあれば先頭を初期表示メモに、無ければ最初のメモを作成
+  let allMemos = getAllMemos_();
+  let activeMemos = allMemos.filter((m) => !m.archived);
+  let initialMemoId = activeMemos.length > 0 ? activeMemos[0].memo_id : '';
+
+  if (!initialMemoId) {
+    initialMemoId = generateId_('memo');
+    const welcomeContent = [
+      '全員で共有できるメモ帳・備忘録です。',
+      '',
+      '- [ ] よく使うメモを★ピン留めする',
+      '- [ ] 備忘録やURLを書き留める',
+    ].join('\n');
+
+    memosSheet.appendRow([
+      initialMemoId,
+      userId,
+      '最初の共有メモ',
+      welcomeContent,
+      false,
+      false,
+      now,
+      now,
+    ]);
+  }
 
   usersSheet.appendRow([
     userId,
     displayName,
-    authHash,
-    firstMemoId,
+    '',
+    initialMemoId,
     now,
     avatarColor,
     now,
   ]);
 
-  const welcomeContent = [
-    `${displayName}さんの個人用メモ帳です。`,
-    '',
-    '- [ ] よく使うメモを★ピン留めする',
-    '- [ ] 備忘録やURLを書き留める',
-  ].join('\n');
-
-  memosSheet.appendRow([
-    firstMemoId,
-    userId,
-    '最初のメモ',
-    welcomeContent,
-    false,
-    false,
-    now,
-    now,
-  ]);
+  allMemos = getAllMemos_();
 
   return {
     ok: true,
-    auth_hash: authHash,
     user: {
       user_id: userId,
       display_name: displayName,
       avatar_color: avatarColor,
-      last_memo_id: firstMemoId,
+      last_memo_id: initialMemoId,
       last_opened_at: now,
     },
-    memos: [
-      {
-        memo_id: firstMemoId,
-        owner_id: userId,
-        title: '最初のメモ',
-        content: welcomeContent,
-        pinned: false,
-        archived: false,
-        created_at: now,
-        updated_at: now,
-      },
-    ],
-  };
-}
-
-function handleLogin_(payload) {
-  const userId = String(payload.user_id || '').trim();
-  const rawPasscode = String(payload.passcode || '').trim();
-
-  if (!userId || !rawPasscode) {
-    return { ok: false, error: 'MISSING_CREDENTIALS' };
-  }
-
-  const authResult = authenticateUser_(userId, rawPasscode, null, true);
-  if (!authResult.ok) {
-    return { ok: false, error: authResult.error };
-  }
-
-  const memos = getMemosByOwner_(userId);
-  return {
-    ok: true,
-    auth_hash: authResult.authHash,
-    user: authResult.user,
-    memos,
+    memos: allMemos,
   };
 }
 
 function handleBootstrap_(payload) {
   const userId = String(payload.user_id || '').trim();
-  const authHash = String(payload.auth_hash || '').trim();
-
-  const authResult = authenticateUser_(userId, null, authHash, false);
-  if (!authResult.ok) {
-    return { ok: false, error: authResult.error };
+  const user = findUserById_(userId);
+  if (!user) {
+    return { ok: false, error: 'USER_NOT_FOUND' };
   }
 
-  const memos = getMemosByOwner_(userId);
+  const memos = getAllMemos_();
   return {
     ok: true,
-    user: authResult.user,
+    user,
     memos,
     server_time: new Date().toISOString(),
   };
@@ -349,10 +278,9 @@ function handleBootstrap_(payload) {
 
 function handleSaveMemo_(payload) {
   const userId = String(payload.user_id || '').trim();
-  const authHash = String(payload.auth_hash || '').trim();
-  const authResult = authenticateUser_(userId, null, authHash, false);
-  if (!authResult.ok) {
-    return { ok: false, error: authResult.error };
+  const user = findUserById_(userId);
+  if (!user) {
+    return { ok: false, error: 'USER_NOT_FOUND' };
   }
 
   const memo = payload.memo || {};
@@ -368,24 +296,24 @@ function handleSaveMemo_(payload) {
   const rows = readTableWithRowIndex_(memosSheet);
   const existing = rows.find((r) => String(r.data.memo_id) === memoId);
   const now = new Date().toISOString();
+  const userNameMap = buildUserNameMap_();
 
   if (existing) {
-    if (String(existing.data.owner_id) !== userId) {
-      return { ok: false, error: 'FORBIDDEN' };
-    }
     const serverUpdatedAt = String(existing.data.updated_at || '');
     if (!force && baseUpdatedAt && serverUpdatedAt && baseUpdatedAt !== serverUpdatedAt) {
       return {
         ok: false,
         error: 'CONFLICT',
-        server_memo: normalizeMemo_(existing.data),
+        server_memo: normalizeMemo_(existing.data, userNameMap),
       };
     }
 
     const createdAt = String(existing.data.created_at || now);
+    const originalOwnerId = String(existing.data.owner_id || userId).trim();
+    // 元の持ち主を維持しつつ内容を更新（他メンバーが追記しても持ち主の「自分」タブに残る）
     const rowValues = [
       memoId,
-      userId,
+      originalOwnerId,
       title,
       content,
       pinned,
@@ -399,7 +327,8 @@ function handleSaveMemo_(payload) {
       ok: true,
       memo: {
         memo_id: memoId,
-        owner_id: userId,
+        owner_id: originalOwnerId,
+        owner_name: userNameMap[originalOwnerId] || user.display_name,
         title,
         content,
         pinned,
@@ -419,6 +348,7 @@ function handleSaveMemo_(payload) {
     memo: {
       memo_id: memoId,
       owner_id: userId,
+      owner_name: user.display_name,
       title,
       content,
       pinned,
@@ -431,18 +361,12 @@ function handleSaveMemo_(payload) {
 
 function handleSetLastMemo_(payload) {
   const userId = String(payload.user_id || '').trim();
-  const authHash = String(payload.auth_hash || '').trim();
   const lastMemoId = String(payload.last_memo_id || '').trim();
   const clientOpenedAt = String(payload.last_opened_at || '').trim();
 
-  const authResult = authenticateUser_(userId, null, authHash, false);
-  if (!authResult.ok) {
-    return { ok: false, error: authResult.error };
-  }
-
   const usersSheet = getRequiredSheet_(SHEET_USERS);
   const rows = readTableWithRowIndex_(usersSheet);
-  const target = rows.find((r) => String(r.data.user_id) === userId);
+  const target = rows.find((r) => String(r.data.user_id).trim() === userId);
   if (!target) {
     return { ok: false, error: 'USER_NOT_FOUND' };
   }
@@ -452,7 +376,6 @@ function handleSetLastMemo_(payload) {
     clientOpenedAt && !isNaN(Date.parse(clientOpenedAt)) ? clientOpenedAt : now;
   const currentOpenedAt = String(target.data.last_opened_at || '');
 
-  // 古い端末リクエストで新しい履歴を上書きしないように保護
   if (currentOpenedAt && Date.parse(currentOpenedAt) > Date.parse(effectiveOpenedAt)) {
     return {
       ok: true,
@@ -462,7 +385,6 @@ function handleSetLastMemo_(payload) {
     };
   }
 
-  // Col 4: last_memo_id, Col 5: last_opened_at, Col 7: updated_at
   usersSheet.getRange(target.rowIndex, 4, 1, 2).setValues([[lastMemoId, effectiveOpenedAt]]);
   usersSheet.getRange(target.rowIndex, 7).setValue(now);
 
@@ -475,12 +397,10 @@ function handleSetLastMemo_(payload) {
 
 function handleDeleteMemoPermanent_(payload) {
   const userId = String(payload.user_id || '').trim();
-  const authHash = String(payload.auth_hash || '').trim();
   const memoId = String(payload.memo_id || '').trim();
 
-  const authResult = authenticateUser_(userId, null, authHash, false);
-  if (!authResult.ok) {
-    return { ok: false, error: authResult.error };
+  if (!findUserById_(userId)) {
+    return { ok: false, error: 'USER_NOT_FOUND' };
   }
 
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
@@ -489,82 +409,61 @@ function handleDeleteMemoPermanent_(payload) {
   if (!target) {
     return { ok: true, deleted: false };
   }
-  if (String(target.data.owner_id) !== userId) {
-    return { ok: false, error: 'FORBIDDEN' };
-  }
 
   memosSheet.deleteRow(target.rowIndex);
   return { ok: true, deleted: true, memo_id: memoId };
 }
 
 /* ============================================================================
- * Auth & Data Helpers
+ * Data Helpers
  * ============================================================================ */
 
-function authenticateUser_(userId, rawPasscode, authHash, upgradePlaintext) {
+function findUserById_(userId) {
+  if (!userId) return null;
   const usersSheet = getRequiredSheet_(SHEET_USERS);
-  const rows = readTableWithRowIndex_(usersSheet);
-  const target = rows.find((r) => String(r.data.user_id).trim() === userId);
-  if (!target) {
-    return { ok: false, error: 'USER_NOT_FOUND' };
-  }
-
-  const stored = String(target.data.passcode != null ? target.data.passcode : '').trim();
-  const isStoredHashed = stored.indexOf('sha256:') === 0;
-  const expectedHash = isStoredHashed ? stored : hashPasscode_(userId, stored);
-
-  let matched = false;
-  if (rawPasscode != null) {
-    const computed = hashPasscode_(userId, rawPasscode);
-    matched = computed === expectedHash || (!isStoredHashed && rawPasscode === stored);
-  } else if (authHash) {
-    matched = authHash === expectedHash;
-  }
-
-  if (!matched) {
-    return { ok: false, error: 'INVALID_PASSCODE' };
-  }
-
-  // シートに直接平文でパスコードを記入した運用でも、初回ログイン時に自動でハッシュ化
-  if (upgradePlaintext && !isStoredHashed && stored !== '') {
-    try {
-      withLock_(() => {
-        usersSheet.getRange(target.rowIndex, 3).setNumberFormat('@').setValue(expectedHash);
-      });
-    } catch (_) {
-      // ハッシュ化失敗でもログイン自体は継続
-    }
-  }
+  const rows = readTable_(usersSheet);
+  const target = rows.find((r) => String(r.user_id || '').trim() === userId);
+  if (!target) return null;
 
   return {
-    ok: true,
-    authHash: expectedHash,
-    user: {
-      user_id: String(target.data.user_id).trim(),
-      display_name: String(target.data.display_name || target.data.user_id).trim(),
-      avatar_color: String(target.data.avatar_color || '#0f766e').trim(),
-      last_memo_id: String(target.data.last_memo_id || '').trim(),
-      last_opened_at: String(target.data.last_opened_at || '').trim(),
-    },
+    user_id: String(target.user_id).trim(),
+    display_name: String(target.display_name || target.user_id).trim(),
+    avatar_color: String(target.avatar_color || '#0f766e').trim(),
+    last_memo_id: String(target.last_memo_id || '').trim(),
+    last_opened_at: toIsoString_(target.last_opened_at),
   };
 }
 
-function getMemosByOwner_(userId) {
+function buildUserNameMap_() {
+  const usersSheet = getRequiredSheet_(SHEET_USERS);
+  const rows = readTable_(usersSheet);
+  const map = {};
+  rows.forEach((r) => {
+    const id = String(r.user_id || '').trim();
+    if (id) map[id] = String(r.display_name || id).trim();
+  });
+  return map;
+}
+
+function getAllMemos_() {
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
   const rows = readTable_(memosSheet);
+  const userNameMap = buildUserNameMap_();
   return rows
-    .filter((r) => String(r.owner_id || '').trim() === userId && String(r.memo_id || '').trim() !== '')
-    .map(normalizeMemo_)
+    .filter((r) => String(r.memo_id || '').trim() !== '')
+    .map((r) => normalizeMemo_(r, userNameMap))
     .sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       return String(b.updated_at).localeCompare(String(a.updated_at));
     });
 }
 
-function normalizeMemo_(row) {
+function normalizeMemo_(row, userNameMap) {
+  const ownerId = String(row.owner_id || '').trim();
   return {
     memo_id: String(row.memo_id || '').trim(),
-    owner_id: String(row.owner_id || '').trim(),
+    owner_id: ownerId,
+    owner_name: (userNameMap && userNameMap[ownerId]) || '',
     title: String(row.title != null ? row.title : ''),
     content: String(row.content != null ? row.content : ''),
     pinned: row.pinned === true || String(row.pinned).toUpperCase() === 'TRUE',
@@ -612,18 +511,6 @@ function readTableWithRowIndex_(sheet) {
     result.push({ rowIndex: i + 1, data: obj });
   }
   return result;
-}
-
-function hashPasscode_(userId, rawPasscode) {
-  const input = PASSCODE_SALT + ':' + String(userId) + ':' + String(rawPasscode);
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, input, Utilities.Charset.UTF_8);
-  const hex = digest
-    .map((b) => {
-      const v = b < 0 ? b + 256 : b;
-      return (v < 16 ? '0' : '') + v.toString(16);
-    })
-    .join('');
-  return 'sha256:' + hex;
 }
 
 function generateId_(prefix) {
