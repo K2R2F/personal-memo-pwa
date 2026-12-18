@@ -6,7 +6,7 @@
  * 利用者はURL入力なしでそのままログイン画面から使い始められます。
  * 空文字のままにすると「デモモード（このブラウザ内保存）」または画面内設定から接続できます。
  */
-const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwUycB7cCkwrm0_Y_d2IniWxiRtap2egN9n7z8F4c_BpynzjOKQmqV1q-oYhgNaegEhzg/exec';
+const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwQaqgUaebwzvpDjNkKcwwqFNskophfSB0UcVOq742wLaM3yqXtG2lAjg6MU7DKHIypFg/exec';
 
 const STORAGE_KEYS = {
   API_URL: 'pmemo_api_url_v1',
