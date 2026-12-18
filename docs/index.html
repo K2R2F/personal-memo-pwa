@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>マイ備忘録 — 個人別メモ帳</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- ========== 認証・ユーザー選択画面 ========== -->
+  <section id="auth-view" class="auth-view hidden" aria-label="ログイン画面">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="./icon.svg" alt="" class="auth-logo" />
+        <div>
+          <h1 class="auth-title">マイ備忘録</h1>
+          <p class="auth-subtitle">ユーザーごとに前回の続きからすぐ書けるメモ帳</p>
+        </div>
+      </div>
+
+      <!-- 接続先ステータスバー -->
+      <div class="connection-pill" id="auth-connection-pill">
+        <span class="status-dot" id="auth-conn-dot"></span>
+        <span id="auth-conn-label">接続先を確認中...</span>
+        <button type="button" class="link-btn" id="open-api-config-from-auth">接続先設定</button>
+      </div>
+
+      <!-- ログイン / 新規作成タブ -->
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" data-auth-tab="login" role="tab" aria-selected="true">ユーザーを選択</button>
+        <button type="button" class="auth-tab" data-auth-tab="register" role="tab" aria-selected="false">新規ユーザー追加</button>
+      </div>
+
+      <!-- 既存ユーザー選択フォーム -->
+      <form id="login-form" class="auth-form">
+        <div class="field-group">
+          <label class="field-label">誰のメモ帳を開きますか？</label>
+          <div id="user-picker" class="user-picker" role="radiogroup" aria-label="ユーザー一覧">
+            <!-- JSで描画 -->
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="login-passcode">簡易パスコード</label>
+          <input
+            id="login-passcode"
+            type="password"
+            inputmode="numeric"
+            autocomplete="current-password"
+            placeholder="4桁以上のパスコード"
+            class="text-input"
+            required
+          />
+          <p class="field-hint" id="login-demo-hint"></p>
+        </div>
+
+        <p id="login-error" class="form-error hidden" role="alert"></p>
+
+        <button type="submit" class="btn btn-primary btn-full" id="login-submit-btn">
+          メモ帳を開く
+        </button>
+      </form>
+
+      <!-- 新規ユーザー追加フォーム -->
+      <form id="register-form" class="auth-form hidden">
+        <div class="field-group">
+          <label class="field-label" for="reg-name">表示名</label>
+          <input
+            id="reg-name"
+            type="text"
+            maxlength="30"
+            placeholder="例：仕事用、プライベート、田中"
+            class="text-input"
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="reg-passcode">簡易パスコード（4文字以上）</label>
+          <input
+            id="reg-passcode"
+            type="password"
+            inputmode="numeric"
+            minlength="4"
+            maxlength="32"
+            placeholder="例：1234"
+            class="text-input"
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">カラー</label>
+          <div class="color-swatches" id="reg-color-swatches">
+            <button type="button" class="swatch active" data-color="#0f766e" style="--sw:#0f766e" aria-label="ティール"></button>
+            <button type="button" class="swatch" data-color="#4f46e5" style="--sw:#4f46e5" aria-label="インディゴ"></button>
+            <button type="button" class="swatch" data-color="#d97706" style="--sw:#d97706" aria-label="アンバー"></button>
+            <button type="button" class="swatch" data-color="#e11d48" style="--sw:#e11d48" aria-label="ローズ"></button>
+            <button type="button" class="swatch" data-color="#2563eb" style="--sw:#2563eb" aria-label="ブルー"></button>
+            <button type="button" class="swatch" data-color="#059669" style="--sw:#059669" aria-label="エメラルド"></button>
+          </div>
+        </div>
+
+        <p id="register-error" class="form-error hidden" role="alert"></p>
+
+        <button type="submit" class="btn btn-primary btn-full" id="register-submit-btn">
+          作成して開く
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ========== メインアプリ画面 ========== -->
+  <div id="app-view" class="app-shell hidden">
+    <!-- モバイル用ドロワー背景 -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- サイドバー（メモ一覧） -->
+    <aside id="sidebar" class="sidebar" aria-label="メモ一覧">
+      <div class="sidebar-header">
+        <button type="button" id="user-badge-btn" class="user-badge" title="ユーザーを切り替え">
+          <span id="user-avatar" class="user-avatar">A</span>
+          <span class="user-meta">
+            <span id="user-display-name" class="user-name">ユーザー</span>
+            <span id="storage-mode-label" class="user-sub">同期中</span>
+          </span>
+          <span class="chevron" aria-hidden="true">▾</span>
+        </button>
+
+        <div class="sidebar-header-actions">
+          <button type="button" id="theme-toggle-btn" class="icon-btn" title="テーマ切替" aria-label="テーマ切替">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button type="button" id="settings-btn" class="icon-btn" title="接続・設定" aria-label="接続・設定">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-controls">
+        <button type="button" id="new-memo-btn" class="btn btn-primary btn-full new-memo-btn">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          新しいメモ
+        </button>
+
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="search-input" type="search" placeholder="メモを検索..." autocomplete="off" />
+          <button type="button" id="search-clear-btn" class="search-clear hidden" aria-label="検索をクリア">×</button>
+        </div>
+
+        <div class="list-filter-tabs" role="tablist">
+          <button type="button" class="filter-tab active" data-filter="active">
+            メモ <span id="active-count" class="count-badge">0</span>
+          </button>
+          <button type="button" class="filter-tab" data-filter="trash">
+            ゴミ箱 <span id="trash-count" class="count-badge">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="memo-list" class="memo-list" role="list">
+        <!-- JSで描画 -->
+      </div>
+
+      <div class="sidebar-footer">
+        <button type="button" id="sync-now-btn" class="ghost-btn">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          同期
+        </button>
+        <button type="button" id="switch-user-btn" class="ghost-btn">
+          ユーザー切替
+        </button>
+      </div>
+    </aside>
+
+    <!-- メインエディタ領域 -->
+    <main class="editor-pane">
+      <header class="editor-topbar">
+        <div class="topbar-left">
+          <button type="button" id="mobile-menu-btn" class="icon-btn mobile-only" aria-label="メモ一覧を開く">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <span id="save-status" class="save-status" aria-live="polite">準備完了</span>
+        </div>
+
+        <div class="topbar-actions" id="editor-actions">
+          <button type="button" id="mode-toggle-btn" class="toolbar-chip" title="編集モードとチェック操作モードを切替">
+            <span id="mode-toggle-label">チェック操作</span>
+            <span id="checklist-progress" class="checklist-pill hidden">0/0</span>
+          </button>
+
+          <button type="button" id="insert-check-btn" class="icon-btn" title="チェックリスト行を追加 (- [ ] )" aria-label="チェックリスト行を追加">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+          </button>
+
+          <button type="button" id="pin-btn" class="icon-btn" title="ピン留め切替" aria-label="ピン留め切替" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </button>
+
+          <button type="button" id="copy-btn" class="icon-btn" title="メモ全文をワンクリックコピー" aria-label="メモ全文をコピー">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+
+          <button type="button" id="archive-btn" class="icon-btn danger-hover" title="ゴミ箱へ移動" aria-label="ゴミ箱へ移動">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- ゴミ箱バナー -->
+      <div id="trash-banner" class="trash-banner hidden">
+        <span>このメモはゴミ箱にあります</span>
+        <div class="trash-banner-actions">
+          <button type="button" id="restore-memo-btn" class="btn btn-sm btn-primary">元に戻す</button>
+          <button type="button" id="delete-forever-btn" class="btn btn-sm btn-danger">完全に削除</button>
+        </div>
+      </div>
+
+      <!-- エディタ本文 -->
+      <div id="editor-container" class="editor-container">
+        <input
+          id="memo-title-input"
+          type="text"
+          class="memo-title-input"
+          placeholder="タイトルを入力..."
+          autocomplete="off"
+        />
+
+        <div class="memo-meta-bar">
+          <span id="memo-updated-at"></span>
+          <span id="memo-char-count">0文字</span>
+        </div>
+
+        <textarea
+          id="memo-content-input"
+          class="memo-content-input"
+          placeholder="備忘録やメモを入力...&#10;&#10;ヒント：「- [ ] 」と入力するとチェックリストになります。"
+        ></textarea>
+
+        <!-- インタラクティブチェック＆コピービュー -->
+        <div id="memo-interactive-view" class="memo-interactive-view hidden" aria-label="チェックリスト・閲覧ビュー"></div>
+      </div>
+
+      <!-- メモ0件時のエンプティステート -->
+      <div id="empty-editor-state" class="empty-state hidden">
+        <p class="empty-title">メモが選択されていません</p>
+        <p class="empty-desc">左のリストから選ぶか、新しいメモを作成してください。</p>
+        <button type="button" id="empty-new-memo-btn" class="btn btn-primary">新しいメモを作成</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- ========== 設定モーダル（GAS API接続設定） ========== -->
+  <div id="settings-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-modal-title">スプレッドシート接続設定</h2>
+        <button type="button" class="icon-btn" id="close-settings-modal" aria-label="閉じる">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <p class="modal-desc">
+          別アカウントのGoogleスプレッドシートにデプロイした <strong>GAS ウェブアプリURL</strong> を設定すると、スプレッドシートにリアルタイム保存・別端末同期されます。未入力の場合はこのブラウザ内の「デモモード」で動作します。
+        </p>
+
+        <div class="field-group">
+          <label class="field-label" for="api-url-input">GAS ウェブアプリ URL</label>
+          <input
+            id="api-url-input"
+            type="url"
+            class="text-input"
+            placeholder="https://script.google.com/macros/s/.../exec"
+          />
+        </div>
+
+        <div id="api-test-result" class="api-test-result hidden"></div>
+
+        <div class="modal-actions">
+          <button type="button" id="test-api-btn" class="btn btn-secondary">接続テスト</button>
+          <button type="button" id="use-demo-mode-btn" class="btn btn-secondary">デモモードに戻す</button>
+          <button type="button" id="save-api-url-btn" class="btn btn-primary">保存して適用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== 競合解決モーダル ========== -->
+  <div id="conflict-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="conflict-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="conflict-modal-title">別端末での更新を検知しました</h2>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          このメモは別の端末またはブラウザから先に更新されています。どちらの内容を優先しますか？
+        </p>
+        <div class="conflict-preview">
+          <div class="conflict-label">スプレッドシート上の最新内容：</div>
+          <pre id="conflict-server-preview"></pre>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="conflict-keep-server" class="btn btn-primary">最新の内容を読み込む</button>
+          <button type="button" id="conflict-force-local" class="btn btn-danger">今の入力で上書きする</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
