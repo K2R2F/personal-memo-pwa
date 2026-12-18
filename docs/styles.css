@@ -381,9 +381,30 @@ textarea {
   transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
 }
 
-.user-tile:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-sidebar);
+.user-tile:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg-active);
+  transform: translateY(-1px);
+}
+
+.user-tile:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.owner-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-tile.selected {
@@ -583,7 +604,7 @@ textarea {
 
 .list-filter-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 3px;
   border-radius: var(--radius-sm);

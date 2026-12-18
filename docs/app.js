@@ -1,10 +1,10 @@
 /**
- * 個人別メモ帳・備忘録アプリ — 軽量PWAフロントエンド
+ * 共有メモ帳・備忘録アプリ — 軽量PWAフロントエンド
+ * （全メモ共有・パスコード不要・最後に開いたメモをユーザー別に記憶）
  *
- * 【別垢スプシのGAS API URLを固定埋め込みしたい場合】
- * 下の DEFAULT_API_URL にデプロイした GAS ウェブアプリURL を貼り付けて公開すると、
- * 利用者はURL入力なしでそのままログイン画面から使い始められます。
- * 空文字のままにすると「デモモード（このブラウザ内保存）」または画面内設定から接続できます。
+ * 【別垢スプシのGAS API URL】
+ * DEFAULT_API_URL にデプロイした GAS ウェブアプリURL を設定しています。
+ * 空文字にするとデモモード（このブラウザ内保存）で動作します。
  */
 const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwQaqgUaebwzvpDjNkKcwwqFNskophfSB0UcVOq742wLaM3yqXtG2lAjg6MU7DKHIypFg/exec';
 
@@ -12,8 +12,8 @@ const STORAGE_KEYS = {
   API_URL: 'pmemo_api_url_v1',
   SESSION: 'pmemo_session_v1',
   THEME: 'pmemo_theme_v1',
-  DEMO_DB: 'pmemo_demo_db_v1',
-  USER_CACHE_PREFIX: 'pmemo_cache_v1_',
+  DEMO_DB: 'pmemo_demo_db_v2',
+  USER_CACHE_PREFIX: 'pmemo_cache_v2_',
 };
 
 /* ============================================================================
@@ -21,6 +21,7 @@ const STORAGE_KEYS = {
  * ============================================================================ */
 
 function getConfiguredApiUrl() {
+  if (new URLSearchParams(location.search).get('demo') === '1') return '';
   const saved = localStorage.getItem(STORAGE_KEYS.API_URL);
   if (saved !== null) return saved.trim();
   return DEFAULT_API_URL.trim();
@@ -31,7 +32,6 @@ function isDemoMode() {
 }
 
 async function callGasApi(apiUrl, payload) {
-  // CORS Preflight を発生させないため text/plain で JSON 文字列を POST する
   const res = await fetch(apiUrl, {
     method: 'POST',
     redirect: 'follow',
@@ -45,7 +45,7 @@ async function callGasApi(apiUrl, payload) {
   try {
     return JSON.parse(text);
   } catch (_) {
-    throw new Error('GASからの応答がJSONではありません。デプロイ権限（アクセスできるユーザー：全員）を確認してください。');
+    throw new Error('GASからの応答がJSONではありません。デプロイ設定（実行：自分／アクセス：全員）を確認してください。');
   }
 }
 
@@ -57,7 +57,7 @@ function initDemoDbIfNeeded() {
     try {
       return JSON.parse(raw);
     } catch (_) {
-      // 破損していたら初期化
+      // 初期化へフォールバック
     }
   }
   const now = new Date().toISOString();
@@ -67,7 +67,6 @@ function initDemoDbIfNeeded() {
       {
         user_id: 'demo_main',
         display_name: 'メイン用',
-        passcode: '1234',
         last_memo_id: 'demo_m1',
         last_opened_at: now,
         avatar_color: '#0f766e',
@@ -75,7 +74,6 @@ function initDemoDbIfNeeded() {
       {
         user_id: 'demo_sub',
         display_name: 'サブ用',
-        passcode: '5678',
         last_memo_id: 'demo_m3',
         last_opened_at: now,
         avatar_color: '#4f46e5',
@@ -87,16 +85,12 @@ function initDemoDbIfNeeded() {
         owner_id: 'demo_main',
         title: 'はじめに（マイ備忘録の使い方）',
         content: [
-          'アクセスユーザーごとに「最後に開いたメモ」を自動記憶する備忘録アプリです。',
+          '基本は「自分」タブで自分のメモを見やすく管理し、業務連携したいときは「全員」タブから全メンバーのメモをパスコード無しで閲覧・追記できます。',
           '',
-          '【チェックリストを試してみよう】',
-          '- [x] ユーザーを選択してログインする',
-          '- [ ] 右上の「チェック操作」ボタンでチェックをポチポチ試す',
-          '- [ ] 別のメモを開いてからリロードし、前回メモが自動で開くのを確認する',
-          '- [ ] 左下の「ユーザー切替」からサブ用（パスコード: 5678）も開いてみる',
-          '',
-          '【ワンクリックコピー】',
-          '右上のコピーボタンで全文コピー、チェック操作モードでは行ごとのコピーもできます。',
+          '【チェックリストの例】',
+          '- [x] 名前を1タップでメモ帳を開く',
+          '- [ ] 右上の「チェック操作」ボタンでチェックを切り替え',
+          '- [ ] 「全員」タブで他メンバーのメモを確認してみる',
         ].join('\n'),
         pinned: true,
         archived: false,
@@ -106,17 +100,14 @@ function initDemoDbIfNeeded() {
       {
         memo_id: 'demo_m2',
         owner_id: 'demo_main',
-        title: 'よく使うリンク・定型文メモ',
+        title: '業務定型文・リンク集',
         content: [
-          'よく開くサイトや定型文をまとめておく備忘録サンプルです。',
+          'よく使うリンクや定型文のメモです。',
           '',
           'https://docs.google.com/spreadsheets/',
           '',
-          '【定型文】',
-          'お疲れ様です。確認いたしました。よろしくお願いいたします。',
-          '',
-          '- [ ] 来週の予定をカレンダーに入れる',
-          '- [ ] 必要な備品を注文する',
+          '- [ ] 週次レポートの提出',
+          '- [ ] 定例ミーティングの議題メモ',
         ].join('\n'),
         pinned: false,
         archived: false,
@@ -126,16 +117,12 @@ function initDemoDbIfNeeded() {
       {
         memo_id: 'demo_m3',
         owner_id: 'demo_sub',
-        title: 'サブ用の買い物・読書リスト',
+        title: 'サブ用：引き継ぎ確認メモ',
         content: [
-          'サブ用アカウント側の独立したメモ帳です。',
+          'サブ用のメモです。「全員」タブから誰でも閲覧・追記できます。',
           '',
-          '【買い物】',
-          '- [ ] コーヒー豆',
-          '- [x] 電池（単3）',
-          '- [ ] ハンドソープ',
-          '',
-          '※ メイン用に戻すと、メイン用で最後に開いていたメモがそのまま開きます。',
+          '- [ ] 顧客A様への連絡事項',
+          '- [x] 見積書テンプレートの更新',
         ].join('\n'),
         pinned: true,
         archived: false,
@@ -152,13 +139,26 @@ function saveDemoDb(db) {
   localStorage.setItem(STORAGE_KEYS.DEMO_DB, JSON.stringify(db));
 }
 
+function attachDemoOwnerNames(db, memos) {
+  const map = {};
+  db.users.forEach((u) => {
+    map[u.user_id] = u.display_name;
+  });
+  return sortMemos(
+    memos.map((m) => ({
+      ...m,
+      owner_name: map[m.owner_id] || '',
+    }))
+  );
+}
+
 async function callDemoApi(payload) {
   const db = initDemoDbIfNeeded();
   const now = new Date().toISOString();
 
   switch (payload.action) {
     case 'ping':
-      return { ok: true, service: 'demo-local-storage', version: '1.0.0' };
+      return { ok: true, service: 'demo-local-storage', version: '2.0.0' };
 
     case 'listUsers':
       return {
@@ -172,9 +172,7 @@ async function callDemoApi(payload) {
 
     case 'registerUser': {
       const displayName = String(payload.display_name || '').trim();
-      const passcode = String(payload.passcode || '').trim();
       if (!displayName) return { ok: false, error: 'INVALID_DISPLAY_NAME' };
-      if (passcode.length < 4) return { ok: false, error: 'INVALID_PASSCODE' };
       if (db.users.some((u) => u.display_name.toLowerCase() === displayName.toLowerCase())) {
         return { ok: false, error: 'DUPLICATE_DISPLAY_NAME' };
       }
@@ -183,7 +181,6 @@ async function callDemoApi(payload) {
       const user = {
         user_id: userId,
         display_name: displayName,
-        passcode,
         last_memo_id: memoId,
         last_opened_at: now,
         avatar_color: payload.avatar_color || '#0f766e',
@@ -191,8 +188,8 @@ async function callDemoApi(payload) {
       const memo = {
         memo_id: memoId,
         owner_id: userId,
-        title: '最初のメモ',
-        content: `${displayName}さんの個人用メモ帳です。\n\n- [ ] 最初の備忘録を書いてみる`,
+        title: `${displayName}の最初のメモ`,
+        content: `${displayName}さんのメモ帳です。\n\n- [ ] 最初の備忘録を書いてみる`,
         pinned: false,
         archived: false,
         created_at: now,
@@ -203,45 +200,16 @@ async function callDemoApi(payload) {
       saveDemoDb(db);
       return {
         ok: true,
-        auth_hash: 'demo:' + passcode,
-        user: {
-          user_id: user.user_id,
-          display_name: user.display_name,
-          avatar_color: user.avatar_color,
-          last_memo_id: user.last_memo_id,
-          last_opened_at: user.last_opened_at,
-        },
-        memos: [memo],
+        user,
+        memos: attachDemoOwnerNames(db, db.memos),
       };
     }
 
-    case 'login': {
-      const user = db.users.find((u) => u.user_id === payload.user_id);
-      if (!user) return { ok: false, error: 'USER_NOT_FOUND' };
-      if (String(user.passcode) !== String(payload.passcode)) {
-        return { ok: false, error: 'INVALID_PASSCODE' };
-      }
-      const memos = sortMemos(db.memos.filter((m) => m.owner_id === user.user_id));
-      return {
-        ok: true,
-        auth_hash: 'demo:' + user.passcode,
-        user: {
-          user_id: user.user_id,
-          display_name: user.display_name,
-          avatar_color: user.avatar_color,
-          last_memo_id: user.last_memo_id,
-          last_opened_at: user.last_opened_at,
-        },
-        memos,
-      };
-    }
-
+    case 'selectUser':
+    case 'login':
     case 'bootstrap': {
       const user = db.users.find((u) => u.user_id === payload.user_id);
-      if (!user || 'demo:' + user.passcode !== payload.auth_hash) {
-        return { ok: false, error: 'INVALID_PASSCODE' };
-      }
-      const memos = sortMemos(db.memos.filter((m) => m.owner_id === user.user_id));
+      if (!user) return { ok: false, error: 'USER_NOT_FOUND' };
       return {
         ok: true,
         user: {
@@ -251,20 +219,23 @@ async function callDemoApi(payload) {
           last_memo_id: user.last_memo_id,
           last_opened_at: user.last_opened_at,
         },
-        memos,
+        memos: attachDemoOwnerNames(db, db.memos),
       };
     }
 
     case 'saveMemo': {
       const user = db.users.find((u) => u.user_id === payload.user_id);
-      if (!user || 'demo:' + user.passcode !== payload.auth_hash) {
-        return { ok: false, error: 'INVALID_PASSCODE' };
-      }
+      if (!user) return { ok: false, error: 'USER_NOT_FOUND' };
       const m = payload.memo;
       const idx = db.memos.findIndex((x) => x.memo_id === m.memo_id);
+      const userMap = {};
+      db.users.forEach((u) => (userMap[u.user_id] = u.display_name));
+
       if (idx >= 0) {
+        const originalOwnerId = db.memos[idx].owner_id || user.user_id;
         const updated = {
           ...db.memos[idx],
+          owner_id: originalOwnerId,
           title: m.title,
           content: m.content,
           pinned: Boolean(m.pinned),
@@ -273,7 +244,10 @@ async function callDemoApi(payload) {
         };
         db.memos[idx] = updated;
         saveDemoDb(db);
-        return { ok: true, memo: updated };
+        return {
+          ok: true,
+          memo: { ...updated, owner_name: userMap[originalOwnerId] || '' },
+        };
       }
       const created = {
         memo_id: m.memo_id || 'memo_' + Math.random().toString(36).slice(2, 10),
@@ -287,14 +261,15 @@ async function callDemoApi(payload) {
       };
       db.memos.push(created);
       saveDemoDb(db);
-      return { ok: true, memo: created };
+      return {
+        ok: true,
+        memo: { ...created, owner_name: user.display_name },
+      };
     }
 
     case 'setLastMemo': {
       const user = db.users.find((u) => u.user_id === payload.user_id);
-      if (!user || 'demo:' + user.passcode !== payload.auth_hash) {
-        return { ok: false, error: 'INVALID_PASSCODE' };
-      }
+      if (!user) return { ok: false, error: 'USER_NOT_FOUND' };
       user.last_memo_id = payload.last_memo_id;
       user.last_opened_at = payload.last_opened_at || now;
       saveDemoDb(db);
@@ -303,12 +278,8 @@ async function callDemoApi(payload) {
 
     case 'deleteMemoPermanent': {
       const user = db.users.find((u) => u.user_id === payload.user_id);
-      if (!user || 'demo:' + user.passcode !== payload.auth_hash) {
-        return { ok: false, error: 'INVALID_PASSCODE' };
-      }
-      db.memos = db.memos.filter(
-        (m) => !(m.memo_id === payload.memo_id && m.owner_id === user.user_id)
-      );
+      if (!user) return { ok: false, error: 'USER_NOT_FOUND' };
+      db.memos = db.memos.filter((m) => m.memo_id !== payload.memo_id);
       saveDemoDb(db);
       return { ok: true, deleted: true, memo_id: payload.memo_id };
     }
@@ -332,13 +303,13 @@ async function apiRequest(payload) {
 
 const state = {
   usersList: [],
-  selectedAuthUserId: null,
+  isOpeningUser: false,
   selectedRegColor: '#0f766e',
-  session: null, // { user_id, display_name, avatar_color, auth_hash }
+  session: null, // { user_id, display_name, avatar_color }
   memos: [],
   activeMemoId: null,
   lastOpenedAt: '',
-  filter: 'active', // 'active' | 'trash'
+  filter: 'mine', // 'mine' | 'all' | 'trash'
   searchQuery: '',
   viewMode: 'edit', // 'edit' | 'interactive'
   dirty: false,
@@ -410,12 +381,9 @@ const el = {
   loginForm: document.getElementById('login-form'),
   registerForm: document.getElementById('register-form'),
   userPicker: document.getElementById('user-picker'),
-  loginPasscode: document.getElementById('login-passcode'),
   loginDemoHint: document.getElementById('login-demo-hint'),
   loginError: document.getElementById('login-error'),
-  loginSubmitBtn: document.getElementById('login-submit-btn'),
   regName: document.getElementById('reg-name'),
-  regPasscode: document.getElementById('reg-passcode'),
   regSwatches: document.querySelectorAll('#reg-color-swatches .swatch'),
   registerError: document.getElementById('register-error'),
   registerSubmitBtn: document.getElementById('register-submit-btn'),
@@ -434,7 +402,8 @@ const el = {
   searchInput: document.getElementById('search-input'),
   searchClearBtn: document.getElementById('search-clear-btn'),
   filterTabs: document.querySelectorAll('[data-filter]'),
-  activeCount: document.getElementById('active-count'),
+  mineCount: document.getElementById('mine-count'),
+  allCount: document.getElementById('all-count'),
   trashCount: document.getElementById('trash-count'),
   memoList: document.getElementById('memo-list'),
   syncNowBtn: document.getElementById('sync-now-btn'),
@@ -455,6 +424,7 @@ const el = {
   editorContainer: document.getElementById('editor-container'),
   emptyEditorState: document.getElementById('empty-editor-state'),
   memoTitleInput: document.getElementById('memo-title-input'),
+  memoOwnerBadge: document.getElementById('memo-owner-badge'),
   memoUpdatedAt: document.getElementById('memo-updated-at'),
   memoCharCount: document.getElementById('memo-char-count'),
   memoContentInput: document.getElementById('memo-content-input'),
@@ -477,7 +447,7 @@ const el = {
 };
 
 /* ============================================================================
- * 4. 起動フロー & 認証画面
+ * 4. 起動フロー & ワンタップユーザー選択画面
  * ============================================================================ */
 
 async function initApp() {
@@ -486,7 +456,7 @@ async function initApp() {
   bindEvents();
 
   const savedSession = loadSession();
-  if (savedSession && savedSession.user_id && savedSession.auth_hash) {
+  if (savedSession && savedSession.user_id) {
     state.session = savedSession;
     openMainAppInstant();
   } else {
@@ -505,7 +475,6 @@ function updateConnectionIndicators() {
   const hasEmbeddedDefault = Boolean(DEFAULT_API_URL.trim());
   const connPill = document.getElementById('auth-connection-pill');
   if (connPill) {
-    // 組み込みURLで通常運用時は、他のユーザーが迷わないようログイン画面の設定バーを隠す
     connPill.classList.toggle('hidden', !demo && hasEmbeddedDefault);
   }
   el.authConnDot.className = 'status-dot ' + (demo ? 'demo' : 'connected');
@@ -513,9 +482,8 @@ function updateConnectionIndicators() {
     ? 'デモモード（このブラウザ内に保存）'
     : 'スプレッドシートAPI連携中';
   el.storageModeLabel.textContent = demo ? 'デモ保存中' : 'スプシ同期中';
-  el.loginDemoHint.textContent = demo
-    ? 'デモ用パスコード：メイン用「1234」 / サブ用「5678」'
-    : '別端末でも同じユーザーとパスコードで前回のメモから再開できます。';
+  el.loginDemoHint.textContent =
+    'パスコード不要です。名前をタップすると、そのユーザーが最後に開いていたメモからすぐ再開できます。';
 }
 
 async function showAuthView() {
@@ -523,7 +491,7 @@ async function showAuthView() {
   el.authView.classList.remove('hidden');
   el.loginError.classList.add('hidden');
   el.registerError.classList.add('hidden');
-  el.loginPasscode.value = '';
+  state.isOpeningUser = false;
   updateConnectionIndicators();
 
   el.userPicker.innerHTML = '<div class="memo-list-empty">ユーザーを読み込み中...</div>';
@@ -543,20 +511,15 @@ function renderUserPicker() {
   if (state.usersList.length === 0) {
     el.userPicker.innerHTML =
       '<div class="memo-list-empty">ユーザーがまだいません。「新規ユーザー追加」タブから作成してください。</div>';
-    state.selectedAuthUserId = null;
     return;
-  }
-
-  if (!state.usersList.some((u) => u.user_id === state.selectedAuthUserId)) {
-    state.selectedAuthUserId = state.usersList[0].user_id;
   }
 
   state.usersList.forEach((u) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'user-tile' + (u.user_id === state.selectedAuthUserId ? ' selected' : '');
-    btn.setAttribute('role', 'radio');
-    btn.setAttribute('aria-checked', String(u.user_id === state.selectedAuthUserId));
+    btn.className = 'user-tile';
+    btn.setAttribute('role', 'listitem');
+    btn.disabled = state.isOpeningUser;
 
     const avatar = document.createElement('span');
     avatar.className = 'user-tile-avatar';
@@ -569,46 +532,33 @@ function renderUserPicker() {
 
     btn.appendChild(avatar);
     btn.appendChild(name);
-    btn.addEventListener('click', () => {
-      state.selectedAuthUserId = u.user_id;
-      renderUserPicker();
-      el.loginPasscode.focus();
-    });
+    btn.addEventListener('click', () => handleSelectUser(u, btn));
     el.userPicker.appendChild(btn);
   });
 }
 
-async function handleLoginSubmit(e) {
-  e.preventDefault();
+async function handleSelectUser(userObj, tileBtn) {
+  if (state.isOpeningUser) return;
   el.loginError.classList.add('hidden');
-  if (!state.selectedAuthUserId) {
-    showFormError(el.loginError, 'ユーザーを選択してください。');
-    return;
-  }
-  const passcode = el.loginPasscode.value.trim();
-  if (!passcode) {
-    showFormError(el.loginError, 'パスコードを入力してください。');
-    return;
-  }
+  state.isOpeningUser = true;
+  renderUserPicker();
+  if (tileBtn) tileBtn.classList.add('selected');
 
-  el.loginSubmitBtn.disabled = true;
-  el.loginSubmitBtn.textContent = '確認中...';
   try {
     const res = await apiRequest({
-      action: 'login',
-      user_id: state.selectedAuthUserId,
-      passcode,
+      action: 'selectUser',
+      user_id: userObj.user_id,
     });
     if (!res.ok) {
       showFormError(el.loginError, translateError(res.error));
       return;
     }
-    completeSignIn(res.user, res.auth_hash, res.memos || []);
+    completeSignIn(res.user, res.memos || []);
   } catch (err) {
     showFormError(el.loginError, '通信エラー: ' + err.message);
   } finally {
-    el.loginSubmitBtn.disabled = false;
-    el.loginSubmitBtn.textContent = 'メモ帳を開く';
+    state.isOpeningUser = false;
+    renderUserPicker();
   }
 }
 
@@ -616,13 +566,8 @@ async function handleRegisterSubmit(e) {
   e.preventDefault();
   el.registerError.classList.add('hidden');
   const displayName = el.regName.value.trim();
-  const passcode = el.regPasscode.value.trim();
   if (!displayName) {
     showFormError(el.registerError, '表示名を入力してください。');
-    return;
-  }
-  if (passcode.length < 4) {
-    showFormError(el.registerError, 'パスコードは4文字以上で設定してください。');
     return;
   }
 
@@ -632,7 +577,6 @@ async function handleRegisterSubmit(e) {
     const res = await apiRequest({
       action: 'registerUser',
       display_name: displayName,
-      passcode,
       avatar_color: state.selectedRegColor,
     });
     if (!res.ok) {
@@ -640,9 +584,8 @@ async function handleRegisterSubmit(e) {
       return;
     }
     el.regName.value = '';
-    el.regPasscode.value = '';
     showToast(`${res.user.display_name}さんのメモ帳を作成しました`);
-    completeSignIn(res.user, res.auth_hash, res.memos || []);
+    completeSignIn(res.user, res.memos || []);
   } catch (err) {
     showFormError(el.registerError, '通信エラー: ' + err.message);
   } finally {
@@ -651,25 +594,24 @@ async function handleRegisterSubmit(e) {
   }
 }
 
-function completeSignIn(user, authHash, memos) {
+function completeSignIn(user, memos) {
   state.session = {
     user_id: user.user_id,
     display_name: user.display_name,
     avatar_color: user.avatar_color || '#0f766e',
-    auth_hash: authHash,
   };
   saveSession(state.session);
 
   state.memos = sortMemos(memos);
-  state.filter = 'active';
   state.searchQuery = '';
   el.searchInput.value = '';
+  el.searchClearBtn.classList.add('hidden');
   state.dirty = false;
 
-  // サーバーが記録している「最後に開いたメモ」を優先して開く（無ければ先頭メモ）
-  const initialId = resolveDefaultMemoId(user.last_memo_id, state.memos);
+  const initialId = resolveDefaultMemoId(user.last_memo_id, state.memos, user.user_id);
   state.activeMemoId = initialId;
   state.lastOpenedAt = user.last_opened_at || new Date().toISOString();
+  state.filter = resolveInitialFilter(initialId, state.memos, user.user_id);
   saveUserCache(user.user_id);
 
   enterAppView();
@@ -684,12 +626,14 @@ function openMainAppInstant() {
   const cached = loadUserCache(userId);
   if (cached && Array.isArray(cached.memos)) {
     state.memos = sortMemos(cached.memos);
-    state.activeMemoId = resolveDefaultMemoId(cached.last_memo_id, state.memos);
+    state.activeMemoId = resolveDefaultMemoId(cached.last_memo_id, state.memos, userId);
     state.lastOpenedAt = cached.last_opened_at || '';
+    state.filter = resolveInitialFilter(state.activeMemoId, state.memos, userId);
   } else {
     state.memos = [];
     state.activeMemoId = null;
     state.lastOpenedAt = '';
+    state.filter = 'mine';
   }
 
   enterAppView();
@@ -710,12 +654,25 @@ function enterAppView() {
   renderEditor();
 }
 
-function resolveDefaultMemoId(preferredId, memos) {
+function resolveDefaultMemoId(preferredId, memos, userId) {
   const activeMemos = memos.filter((m) => !m.archived);
+  // 1. 最後に開いたメモ（自分のメモでも他メンバーのメモでも優先復元）
   if (preferredId && activeMemos.some((m) => m.memo_id === preferredId)) {
     return preferredId;
   }
+  // 2. 自分のメモの先頭
+  const myMemos = activeMemos.filter((m) => m.owner_id === userId);
+  if (myMemos.length > 0) return myMemos[0].memo_id;
+  // 3. 全員のメモの先頭
   return activeMemos.length > 0 ? activeMemos[0].memo_id : null;
+}
+
+function resolveInitialFilter(activeMemoId, memos, userId) {
+  if (!activeMemoId) return 'mine';
+  const m = memos.find((x) => x.memo_id === activeMemoId);
+  if (!m) return 'mine';
+  if (m.archived) return 'trash';
+  return m.owner_id === userId ? 'mine' : 'all';
 }
 
 async function syncWithServer({ silent = false, isInitial = false } = {}) {
@@ -728,13 +685,12 @@ async function syncWithServer({ silent = false, isInitial = false } = {}) {
     const res = await apiRequest({
       action: 'bootstrap',
       user_id: state.session.user_id,
-      auth_hash: state.session.auth_hash,
     });
     if (!res.ok) {
-      if (res.error === 'INVALID_PASSCODE' || res.error === 'USER_NOT_FOUND') {
+      if (res.error === 'USER_NOT_FOUND') {
         saveSession(null);
         state.session = null;
-        showToast('再ログインが必要です');
+        showToast('ユーザーを再選択してください');
         await showAuthView();
         return;
       }
@@ -757,22 +713,25 @@ async function syncWithServer({ silent = false, isInitial = false } = {}) {
       (!state.lastOpenedAt || Date.parse(serverOpenedAt) > Date.parse(state.lastOpenedAt));
 
     if (!prevActiveId) {
-      state.activeMemoId = resolveDefaultMemoId(serverLastId, state.memos);
+      state.activeMemoId = resolveDefaultMemoId(serverLastId, state.memos, state.session.user_id);
       state.lastOpenedAt = serverOpenedAt || state.lastOpenedAt;
+      state.filter = resolveInitialFilter(state.activeMemoId, state.memos, state.session.user_id);
     } else if (serverIsNewer && serverLastId && serverLastId !== prevActiveId) {
-      const resolved = resolveDefaultMemoId(serverLastId, state.memos);
+      const resolved = resolveDefaultMemoId(serverLastId, state.memos, state.session.user_id);
       if (resolved && resolved !== prevActiveId) {
         state.activeMemoId = resolved;
         state.lastOpenedAt = serverOpenedAt;
+        state.filter = resolveInitialFilter(state.activeMemoId, state.memos, state.session.user_id);
         if (isInitial || !silent) {
           showToast('別端末で最後に開いていたメモに同期しました');
         }
       }
     } else if (!state.memos.some((m) => m.memo_id === state.activeMemoId)) {
-      state.activeMemoId = resolveDefaultMemoId(serverLastId, state.memos);
+      state.activeMemoId = resolveDefaultMemoId(serverLastId, state.memos, state.session.user_id);
     }
 
     saveUserCache(state.session.user_id);
+    renderFilterTabs();
     renderMemoList();
     renderEditor();
     setSaveStatus('同期済み ✓', 'saved');
@@ -803,11 +762,9 @@ async function selectMemo(memoId, { recordLastOpened = true } = {}) {
     const now = new Date().toISOString();
     state.lastOpenedAt = now;
     saveUserCache(state.session.user_id);
-    // 裏で非同期に Users シートの last_memo_id を更新
     apiRequest({
       action: 'setLastMemo',
       user_id: state.session.user_id,
-      auth_hash: state.session.auth_hash,
       last_memo_id: memoId,
       last_opened_at: now,
     }).catch(() => {});
@@ -820,7 +777,7 @@ async function createNewMemo() {
     await flushSave();
   }
 
-  state.filter = 'active';
+  state.filter = 'mine';
   state.searchQuery = '';
   el.searchInput.value = '';
   el.searchClearBtn.classList.add('hidden');
@@ -831,6 +788,7 @@ async function createNewMemo() {
   const newMemo = {
     memo_id: tempId,
     owner_id: state.session.user_id,
+    owner_name: state.session.display_name,
     title: '',
     content: '',
     pinned: false,
@@ -855,7 +813,6 @@ async function createNewMemo() {
     const res = await apiRequest({
       action: 'saveMemo',
       user_id: state.session.user_id,
-      auth_hash: state.session.auth_hash,
       memo: newMemo,
     });
     if (res.ok && res.memo) {
@@ -863,7 +820,6 @@ async function createNewMemo() {
       apiRequest({
         action: 'setLastMemo',
         user_id: state.session.user_id,
-        auth_hash: state.session.auth_hash,
         last_memo_id: res.memo.memo_id,
         last_opened_at: now,
       }).catch(() => {});
@@ -920,16 +876,16 @@ async function flushSave({ force = false } = {}) {
     const res = await apiRequest({
       action: 'saveMemo',
       user_id: state.session.user_id,
-      auth_hash: state.session.auth_hash,
       memo: payloadMemo,
     });
 
     if (res.ok && res.memo) {
-      // 編集中にユーザーがさらに追加入力した場合は最新入力を失わない
       const current = getActiveMemo();
       if (current && current.memo_id === res.memo.memo_id) {
         current.updated_at = res.memo.updated_at;
         current.created_at = res.memo.created_at;
+        current.owner_id = res.memo.owner_id;
+        current.owner_name = res.memo.owner_name || current.owner_name;
       } else {
         replaceMemoInState(res.memo);
       }
@@ -986,7 +942,7 @@ async function archiveCurrentMemo() {
   state.dirty = true;
   await flushSave();
 
-  const nextId = resolveDefaultMemoId(null, state.memos);
+  const nextId = resolveDefaultMemoId(null, state.memos, state.session ? state.session.user_id : '');
   state.activeMemoId = nextId;
   renderMemoList();
   renderEditor();
@@ -999,7 +955,6 @@ async function archiveCurrentMemo() {
     apiRequest({
       action: 'setLastMemo',
       user_id: state.session.user_id,
-      auth_hash: state.session.auth_hash,
       last_memo_id: nextId,
       last_opened_at: now,
     }).catch(() => {});
@@ -1013,7 +968,8 @@ async function restoreCurrentMemo() {
   state.dirty = true;
   await flushSave();
 
-  state.filter = 'active';
+  state.filter =
+    state.session && memo.owner_id === state.session.user_id ? 'mine' : 'all';
   renderFilterTabs();
   renderMemoList();
   renderEditor();
@@ -1032,7 +988,6 @@ async function deleteCurrentMemoForever() {
     const res = await apiRequest({
       action: 'deleteMemoPermanent',
       user_id: state.session.user_id,
-      auth_hash: state.session.auth_hash,
       memo_id: memo.memo_id,
     });
     if (res.ok) {
@@ -1100,7 +1055,6 @@ function insertChecklistLine() {
 }
 
 function handleTextareaKeydown(e) {
-  // Enterでチェックリスト（- [ ] ）を自動継続
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     const ta = el.memoContentInput;
     const pos = ta.selectionStart;
@@ -1113,7 +1067,6 @@ function handleTextareaKeydown(e) {
 
     e.preventDefault();
     if (match[2].trim() === '') {
-      // 空のチェックリスト行でEnterしたらチェックリストを終了
       ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
       ta.setSelectionRange(lineStart, lineStart);
     } else {
@@ -1194,8 +1147,7 @@ function renderInteractiveView(memo) {
       label.appendChild(span);
       row.appendChild(label);
 
-      const copyBtn = createLineCopyButton(checkMatch[4]);
-      row.appendChild(copyBtn);
+      row.appendChild(createLineCopyButton(checkMatch[4]));
     } else {
       const span = document.createElement('span');
       const isHeading = /^【.+】$/.test(rawLine.trim()) || /^#+\s+/.test(rawLine.trim());
@@ -1204,8 +1156,7 @@ function renderInteractiveView(memo) {
       appendLinkifiedText(span, cleanText);
       row.appendChild(span);
 
-      const copyBtn = createLineCopyButton(cleanText);
-      row.appendChild(copyBtn);
+      row.appendChild(createLineCopyButton(cleanText));
     }
 
     el.memoInteractiveView.appendChild(row);
@@ -1256,19 +1207,30 @@ function renderFilterTabs() {
   });
 }
 
+function getPoolByFilter(filterName) {
+  const userId = state.session ? state.session.user_id : '';
+  if (filterName === 'trash') return state.memos.filter((m) => m.archived);
+  if (filterName === 'all') return state.memos.filter((m) => !m.archived);
+  return state.memos.filter((m) => !m.archived && m.owner_id === userId);
+}
+
 function renderMemoList() {
-  const activeMemos = state.memos.filter((m) => !m.archived);
-  const trashMemos = state.memos.filter((m) => m.archived);
-  el.activeCount.textContent = String(activeMemos.length);
+  const myMemos = getPoolByFilter('mine');
+  const allMemos = getPoolByFilter('all');
+  const trashMemos = getPoolByFilter('trash');
+
+  el.mineCount.textContent = String(myMemos.length);
+  el.allCount.textContent = String(allMemos.length);
   el.trashCount.textContent = String(trashMemos.length);
 
-  const source = state.filter === 'trash' ? trashMemos : activeMemos;
+  const source = getPoolByFilter(state.filter);
   const q = state.searchQuery.trim().toLowerCase();
   const filtered = q
     ? source.filter(
         (m) =>
           (m.title || '').toLowerCase().includes(q) ||
-          (m.content || '').toLowerCase().includes(q)
+          (m.content || '').toLowerCase().includes(q) ||
+          (m.owner_name || '').toLowerCase().includes(q)
       )
     : source;
 
@@ -1280,7 +1242,9 @@ function renderMemoList() {
       ? `「${state.searchQuery}」に一致するメモはありません`
       : state.filter === 'trash'
         ? 'ゴミ箱は空です'
-        : 'まだメモがありません';
+        : state.filter === 'mine'
+          ? '自分のメモはまだありません（「全員」タブで他メンバーのメモも見られます）'
+          : 'まだメモがありません';
     el.memoList.appendChild(empty);
     return;
   }
@@ -1305,6 +1269,14 @@ function renderMemoList() {
     title.className = 'memo-item-title';
     title.textContent = m.title.trim() || '無題のメモ';
     top.appendChild(title);
+
+    // 「全員」タブ・ゴミ箱では誰のメモか分かる持ち主バッジを表示
+    if (state.filter !== 'mine' && m.owner_name) {
+      const ownerPill = document.createElement('span');
+      ownerPill.className = 'owner-pill';
+      ownerPill.textContent = m.owner_name;
+      top.appendChild(ownerPill);
+    }
 
     const snippet = document.createElement('div');
     snippet.className = 'memo-item-snippet';
@@ -1356,6 +1328,14 @@ function renderEditor() {
   el.memoContentInput.value = memo.content || '';
   el.memoTitleInput.readOnly = Boolean(memo.archived);
   el.memoContentInput.readOnly = Boolean(memo.archived);
+
+  if (memo.owner_name) {
+    el.memoOwnerBadge.textContent = memo.owner_name;
+    el.memoOwnerBadge.classList.remove('hidden');
+  } else {
+    el.memoOwnerBadge.classList.add('hidden');
+  }
+
   el.memoUpdatedAt.textContent = memo.updated_at
     ? '更新: ' + formatDateTime(memo.updated_at)
     : '新規メモ';
@@ -1449,7 +1429,6 @@ function showApiTestResult(ok, msg) {
 async function applyApiUrl(newUrl) {
   const trimmed = String(newUrl || '').trim();
   localStorage.setItem(STORAGE_KEYS.API_URL, trimmed);
-  // 接続先が変わるためセッションをリセットしてユーザー選択へ
   saveSession(null);
   state.session = null;
   state.memos = [];
@@ -1511,12 +1490,9 @@ function showToast(msg) {
 
 function translateError(code) {
   const map = {
-    INVALID_PASSCODE: 'パスコードが正しくありません。',
     USER_NOT_FOUND: '選択されたユーザーが見つかりません。',
     DUPLICATE_DISPLAY_NAME: '同じ表示名のユーザーが既に存在します。',
     INVALID_DISPLAY_NAME: '表示名を1〜30文字で入力してください。',
-    MISSING_CREDENTIALS: 'ユーザーとパスコードを入力してください。',
-    FORBIDDEN: 'このメモを操作する権限がありません。',
   };
   return map[code] || `エラーが発生しました (${code})`;
 }
@@ -1546,7 +1522,6 @@ function formatShortDate(iso) {
  * ============================================================================ */
 
 function bindEvents() {
-  // 認証タブ切替
   el.authTabs.forEach((tab) => {
     tab.addEventListener('click', () => {
       const mode = tab.dataset.authTab;
@@ -1567,11 +1542,9 @@ function bindEvents() {
     });
   });
 
-  el.loginForm.addEventListener('submit', handleLoginSubmit);
   el.registerForm.addEventListener('submit', handleRegisterSubmit);
   el.openApiConfigFromAuth.addEventListener('click', openSettingsModal);
 
-  // サイドバー＆ヘッダー
   el.mobileMenuBtn.addEventListener('click', openMobileSidebar);
   el.sidebarBackdrop.addEventListener('click', closeMobileSidebar);
   el.themeToggleBtn.addEventListener('click', toggleTheme);
@@ -1590,7 +1563,6 @@ function bindEvents() {
   el.switchUserBtn.addEventListener('click', switchUserHandler);
   el.userBadgeBtn.addEventListener('click', switchUserHandler);
 
-  // 検索
   el.searchInput.addEventListener('input', () => {
     state.searchQuery = el.searchInput.value;
     el.searchClearBtn.classList.toggle('hidden', !state.searchQuery);
@@ -1604,13 +1576,12 @@ function bindEvents() {
     el.searchInput.focus();
   });
 
-  // メモ / ゴミ箱タブ
   el.filterTabs.forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (state.dirty) await flushSave();
       state.filter = btn.dataset.filter;
       renderFilterTabs();
-      const pool = state.memos.filter((m) => (state.filter === 'trash' ? m.archived : !m.archived));
+      const pool = getPoolByFilter(state.filter);
       if (!pool.some((m) => m.memo_id === state.activeMemoId)) {
         state.activeMemoId = pool.length > 0 ? pool[0].memo_id : null;
       }
@@ -1619,7 +1590,6 @@ function bindEvents() {
     });
   });
 
-  // エディタ操作
   el.memoTitleInput.addEventListener('input', scheduleAutoSave);
   el.memoContentInput.addEventListener('input', scheduleAutoSave);
   el.memoContentInput.addEventListener('keydown', handleTextareaKeydown);
@@ -1635,7 +1605,6 @@ function bindEvents() {
   el.restoreMemoBtn.addEventListener('click', restoreCurrentMemo);
   el.deleteForeverBtn.addEventListener('click', deleteCurrentMemoForever);
 
-  // 設定モーダル
   el.closeSettingsModal.addEventListener('click', closeSettingsModal);
   el.settingsModal.addEventListener('click', (e) => {
     if (e.target === el.settingsModal) closeSettingsModal();
@@ -1644,7 +1613,6 @@ function bindEvents() {
   el.useDemoModeBtn.addEventListener('click', () => applyApiUrl(''));
   el.saveApiUrlBtn.addEventListener('click', () => applyApiUrl(el.apiUrlInput.value));
 
-  // 競合モーダル
   el.conflictKeepServer.addEventListener('click', () => {
     if (state.conflictContext) {
       replaceMemoInState(state.conflictContext.serverMemo);
@@ -1661,7 +1629,6 @@ function bindEvents() {
     await flushSave({ force: true });
   });
 
-  // キーボードショートカット & 離脱時自動フラッシュ
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       if (!el.appView.classList.contains('hidden')) {

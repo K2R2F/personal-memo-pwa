@@ -37,35 +37,18 @@
         <button type="button" class="auth-tab" data-auth-tab="register" role="tab" aria-selected="false">新規ユーザー追加</button>
       </div>
 
-      <!-- 既存ユーザー選択フォーム -->
-      <form id="login-form" class="auth-form">
+      <!-- 既存ユーザー選択（ワンタップで即起動） -->
+      <div id="login-form" class="auth-form">
         <div class="field-group">
-          <label class="field-label">誰のメモ帳を開きますか？</label>
-          <div id="user-picker" class="user-picker" role="radiogroup" aria-label="ユーザー一覧">
+          <label class="field-label">名前をタップしてメモ帳を開く</label>
+          <div id="user-picker" class="user-picker" role="list" aria-label="ユーザー一覧">
             <!-- JSで描画 -->
           </div>
-        </div>
-
-        <div class="field-group">
-          <label class="field-label" for="login-passcode">簡易パスコード</label>
-          <input
-            id="login-passcode"
-            type="password"
-            inputmode="numeric"
-            autocomplete="current-password"
-            placeholder="4桁以上のパスコード"
-            class="text-input"
-            required
-          />
           <p class="field-hint" id="login-demo-hint"></p>
         </div>
 
         <p id="login-error" class="form-error hidden" role="alert"></p>
-
-        <button type="submit" class="btn btn-primary btn-full" id="login-submit-btn">
-          メモ帳を開く
-        </button>
-      </form>
+      </div>
 
       <!-- 新規ユーザー追加フォーム -->
       <form id="register-form" class="auth-form hidden">
@@ -75,21 +58,7 @@
             id="reg-name"
             type="text"
             maxlength="30"
-            placeholder="例：仕事用、プライベート、田中"
-            class="text-input"
-            required
-          />
-        </div>
-
-        <div class="field-group">
-          <label class="field-label" for="reg-passcode">簡易パスコード（4文字以上）</label>
-          <input
-            id="reg-passcode"
-            type="password"
-            inputmode="numeric"
-            minlength="4"
-            maxlength="32"
-            placeholder="例：1234"
+            placeholder="例：山田、佐藤、営業チーム"
             class="text-input"
             required
           />
@@ -156,8 +125,11 @@
         </div>
 
         <div class="list-filter-tabs" role="tablist">
-          <button type="button" class="filter-tab active" data-filter="active">
-            メモ <span id="active-count" class="count-badge">0</span>
+          <button type="button" class="filter-tab active" data-filter="mine">
+            自分 <span id="mine-count" class="count-badge">0</span>
+          </button>
+          <button type="button" class="filter-tab" data-filter="all">
+            全員 <span id="all-count" class="count-badge">0</span>
           </button>
           <button type="button" class="filter-tab" data-filter="trash">
             ゴミ箱 <span id="trash-count" class="count-badge">0</span>
@@ -234,6 +206,7 @@
         />
 
         <div class="memo-meta-bar">
+          <span id="memo-owner-badge" class="owner-pill hidden"></span>
           <span id="memo-updated-at"></span>
           <span id="memo-char-count">0文字</span>
         </div>
