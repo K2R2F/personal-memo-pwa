@@ -21,6 +21,7 @@ const STORAGE_KEYS = {
  * ============================================================================ */
 
 function getConfiguredApiUrl() {
+  if (new URLSearchParams(location.search).get('demo') === '1') return '';
   const saved = localStorage.getItem(STORAGE_KEYS.API_URL);
   if (saved !== null) return saved.trim();
   return DEFAULT_API_URL.trim();
