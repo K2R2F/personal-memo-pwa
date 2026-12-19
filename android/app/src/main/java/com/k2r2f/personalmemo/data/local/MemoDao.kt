@@ -1,0 +1,72 @@
+package com.k2r2f.personalmemo.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface MemoDao {
+
+    @Query(
+        """
+        SELECT * FROM memos
+        WHERE sync_state != 'PENDING_DELETE'
+        ORDER BY pinned DESC, updated_at DESC
+        """
+    )
+    fun observeAllVisible(): Flow<List<MemoEntity>>
+
+    @Query("SELECT * FROM memos")
+    suspend fun getAllSnapshot(): List<MemoEntity>
+
+    @Query("SELECT * FROM memos WHERE memo_id = :memoId LIMIT 1")
+    suspend fun getById(memoId: String): MemoEntity?
+
+    @Query("SELECT * FROM memos WHERE owner_id = :ownerId")
+    suspend fun getByOwner(ownerId: String): List<MemoEntity>
+
+    @Query("SELECT * FROM memos WHERE sync_state != 'SYNCED' ORDER BY created_at ASC")
+    suspend fun getPendingOperations(): List<MemoEntity>
+
+    @Query("SELECT COUNT(*) FROM memos WHERE sync_state != 'SYNCED'")
+    fun observePendingCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(memo: MemoEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(memos: List<MemoEntity>)
+
+    @Query("DELETE FROM memos WHERE memo_id = :memoId")
+    suspend fun deleteById(memoId: String)
+
+    @Query("DELETE FROM memos WHERE memo_id NOT IN (:keepIds) AND sync_state = 'SYNCED'")
+    suspend fun deleteSyncedNotIn(keepIds: List<String>)
+
+    @Query("DELETE FROM memos WHERE sync_state = 'SYNCED'")
+    suspend fun deleteAllSynced()
+
+    /**
+     * 番号変更（例: 5 -> 5-1）とスプシ原本（5）の取り込みを1トランザクションで安全実行。
+     * 先に退避側を更新して席を空けてから、スプシ原本を挿入する。
+     */
+    @Transaction
+    suspend fun applySyncSnapshot(
+        updatedLocalMemos: List<MemoEntity>,
+        deletedIds: List<String>,
+        remoteMemosToPull: List<MemoEntity>,
+        allRemoteKeepIds: List<String>
+    ) {
+        deletedIds.forEach { deleteById(it) }
+        updatedLocalMemos.forEach { upsert(it) }
+        remoteMemosToPull.forEach { upsert(it) }
+        if (allRemoteKeepIds.isEmpty()) {
+            deleteAllSynced()
+        } else {
+            deleteSyncedNotIn(allRemoteKeepIds)
+        }
+    }
+}
