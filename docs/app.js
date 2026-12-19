@@ -83,6 +83,8 @@ function initDemoDbIfNeeded() {
       {
         memo_id: 'demo_m1',
         owner_id: 'demo_main',
+        user_memo_no: '1',
+        revision: 1,
         title: 'はじめに（マイ備忘録の使い方）',
         content: [
           '基本は「自分」タブで自分のメモを見やすく管理し、業務連携したいときは「全員」タブから全メンバーのメモをパスコード無しで閲覧・追記できます。',
@@ -101,6 +103,8 @@ function initDemoDbIfNeeded() {
       {
         memo_id: 'demo_m2',
         owner_id: 'demo_main',
+        user_memo_no: '2',
+        revision: 1,
         title: '業務定型文・リンク集',
         content: [
           'よく使うリンクや定型文のメモです。',
@@ -119,6 +123,8 @@ function initDemoDbIfNeeded() {
       {
         memo_id: 'demo_m3',
         owner_id: 'demo_sub',
+        user_memo_no: '1',
+        revision: 1,
         title: 'サブ用：引き継ぎ確認メモ',
         content: [
           'サブ用のメモです。「全員」タブから誰でも閲覧・追記できます。',
@@ -194,6 +200,8 @@ async function callDemoApi(payload) {
       const memo = {
         memo_id: memoId,
         owner_id: userId,
+        user_memo_no: '1',
+        revision: 1,
         title: `${displayName}の最初のメモ`,
         content: `${displayName}さんのメモ帳です。\n\n- [ ] 最初の備忘録を書いてみる`,
         pinned: false,
@@ -254,6 +262,7 @@ async function callDemoApi(payload) {
           pinned: Boolean(m.pinned),
           archived: Boolean(m.archived),
           is_private: nextPrivate,
+          revision: (Number(db.memos[idx].revision) || 1) + 1,
           updated_at: now,
         };
         db.memos[idx] = updated;
@@ -263,9 +272,29 @@ async function callDemoApi(payload) {
           memo: { ...updated, owner_name: userMap[originalOwnerId] || '' },
         };
       }
+      const usedNos = {};
+      db.memos
+        .filter((x) => x.owner_id === user.user_id && x.user_memo_no)
+        .forEach((x) => (usedNos[String(x.user_memo_no)] = true));
+      let nextNo = '';
+      if (m.user_memo_no && !usedNos[String(m.user_memo_no)]) {
+        nextNo = String(m.user_memo_no);
+      } else if (m.user_memo_no && usedNos[String(m.user_memo_no)]) {
+        let s = 1;
+        while (usedNos[`${m.user_memo_no}-${s}`]) s += 1;
+        nextNo = `${m.user_memo_no}-${s}`;
+      } else {
+        let maxInt = 0;
+        Object.keys(usedNos).forEach((k) => {
+          if (/^\d+$/.test(k)) maxInt = Math.max(maxInt, parseInt(k, 10));
+        });
+        nextNo = String(maxInt + 1);
+      }
       const created = {
         memo_id: m.memo_id || 'memo_' + Math.random().toString(36).slice(2, 10),
         owner_id: user.user_id,
+        user_memo_no: nextNo,
+        revision: 1,
         title: m.title || '',
         content: m.content || '',
         pinned: Boolean(m.pinned),
@@ -443,6 +472,7 @@ const el = {
   editorContainer: document.getElementById('editor-container'),
   emptyEditorState: document.getElementById('empty-editor-state'),
   memoTitleInput: document.getElementById('memo-title-input'),
+  memoNoBadge: document.getElementById('memo-no-badge'),
   memoOwnerBadge: document.getElementById('memo-owner-badge'),
   memoUpdatedAt: document.getElementById('memo-updated-at'),
   memoCharCount: document.getElementById('memo-char-count'),
@@ -808,6 +838,8 @@ async function createNewMemo() {
     memo_id: tempId,
     owner_id: state.session.user_id,
     owner_name: state.session.display_name,
+    user_memo_no: '',
+    revision: 0,
     title: '',
     content: '',
     pinned: false,
@@ -837,6 +869,8 @@ async function createNewMemo() {
     });
     if (res.ok && res.memo) {
       replaceMemoInState(res.memo);
+      renderMemoList();
+      renderEditor();
       apiRequest({
         action: 'setLastMemo',
         user_id: state.session.user_id,
@@ -884,11 +918,13 @@ async function flushSave({ force = false } = {}) {
 
   const payloadMemo = {
     memo_id: memo.memo_id,
+    user_memo_no: memo.user_memo_no || '',
     title: memo.title,
     content: memo.content,
     pinned: Boolean(memo.pinned),
     archived: Boolean(memo.archived),
     is_private: Boolean(memo.is_private),
+    base_revision: Number(memo.revision) || 0,
     base_updated_at: memo.updated_at || '',
     force,
   };
@@ -908,6 +944,8 @@ async function flushSave({ force = false } = {}) {
         current.owner_id = res.memo.owner_id;
         current.owner_name = res.memo.owner_name || current.owner_name;
         current.is_private = Boolean(res.memo.is_private);
+        current.user_memo_no = res.memo.user_memo_no || current.user_memo_no || '';
+        current.revision = Number(res.memo.revision) || current.revision || 1;
       } else {
         replaceMemoInState(res.memo);
       }
@@ -916,6 +954,10 @@ async function flushSave({ force = false } = {}) {
       renderMemoList();
       if (current && current.memo_id === res.memo.memo_id) {
         el.memoUpdatedAt.textContent = '更新: ' + formatDateTime(res.memo.updated_at);
+        if (current.user_memo_no) {
+          el.memoNoBadge.textContent = '#' + current.user_memo_no;
+          el.memoNoBadge.classList.remove('hidden');
+        }
       }
       setSaveStatus(state.dirty ? '未保存...' : '保存済み ✓', state.dirty ? '' : 'saved');
     } else if (res.error === 'CONFLICT' && res.server_memo) {
@@ -1272,7 +1314,8 @@ function renderMemoList() {
         (m) =>
           (m.title || '').toLowerCase().includes(q) ||
           (m.content || '').toLowerCase().includes(q) ||
-          (m.owner_name || '').toLowerCase().includes(q)
+          (m.owner_name || '').toLowerCase().includes(q) ||
+          ('#' + (m.user_memo_no || '')).toLowerCase().includes(q)
       )
     : source;
 
@@ -1314,6 +1357,13 @@ function renderMemoList() {
       lock.innerHTML =
         '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
       top.appendChild(lock);
+    }
+
+    if (m.user_memo_no) {
+      const noBadge = document.createElement('span');
+      noBadge.className = 'memo-no-badge';
+      noBadge.textContent = '#' + m.user_memo_no;
+      top.appendChild(noBadge);
     }
 
     const title = document.createElement('span');
@@ -1379,6 +1429,13 @@ function renderEditor() {
   el.memoContentInput.value = memo.content || '';
   el.memoTitleInput.readOnly = Boolean(memo.archived);
   el.memoContentInput.readOnly = Boolean(memo.archived);
+
+  if (memo.user_memo_no) {
+    el.memoNoBadge.textContent = '#' + memo.user_memo_no;
+    el.memoNoBadge.classList.remove('hidden');
+  } else {
+    el.memoNoBadge.classList.add('hidden');
+  }
 
   if (memo.owner_name) {
     el.memoOwnerBadge.textContent = memo.owner_name;

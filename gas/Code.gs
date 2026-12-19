@@ -1,17 +1,20 @@
 /**
- * 共有メモ帳・備忘録アプリ — Google Apps Script Web API バックエンド
- * （基本は全員共有・メモごとに「自分のみ非公開」切替可・パスコード不要・最終オープンメモをユーザー別記憶）
+ * 共有メモ帳・備忘録アプリ — Google Apps Script Web API バックエンド (v3.0.0)
+ * （基本は全員共有・メモごとに「自分のみ非公開」切替可・パスコード不要・最終オープンメモ記憶）
+ * （v3.0.0 追加：ユーザー別メモ番号 user_memo_no・枝番競合回避・revision 楽観ロック・Android 一括同期 syncBatch）
  *
  * 【更新デプロイ手順】
  * 1. Apps Script エディタの Code.gs をこの内容で上書きして保存
  * 2. 右上「デプロイ」→「デプロイを管理」→ 右上の鉛筆アイコン（編集）
  * 3. バージョンを「新バージョン」に変更して「デプロイ」をクリック
  *    ※ 既存のウェブアプリURL（/exec）のまま即反映されます！
- *    ※ 既存Memosシートへの is_private 列追加も自動で行われます。
+ *    ※ 既存 Memos シートへの user_memo_no (テキスト書式@) / revision 列追加および
+ *       空欄既存行への初回連番付与も自動で行われます（既に入っている番号は一切触りません）。
  */
 
 const SHEET_USERS = 'Users';
 const SHEET_MEMOS = 'Memos';
+const API_VERSION = '3.0.0';
 
 const USER_HEADERS = [
   'user_id',
@@ -33,10 +36,12 @@ const MEMO_HEADERS = [
   'created_at',
   'updated_at',
   'is_private',
+  'user_memo_no',
+  'revision',
 ];
 
 /**
- * 初回セットアップ用関数（既存シートがある場合はそのまま活かし、不足列のみ補完します）
+ * 初回セットアップ用関数（既存シートがある場合は不足列のみ自動補完します）
  */
 function setupSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -62,6 +67,7 @@ function setupSheets() {
     memosSheet.appendRow(MEMO_HEADERS);
     formatHeaderRow_(memosSheet, MEMO_HEADERS.length, '#0f766e');
     memosSheet.getRange('A:B').setNumberFormat('@');
+    memosSheet.getRange('J:J').setNumberFormat('@');
     memosSheet.setColumnWidth(1, 160);
     memosSheet.setColumnWidth(2, 130);
     memosSheet.setColumnWidth(3, 240);
@@ -71,6 +77,8 @@ function setupSheets() {
     memosSheet.setColumnWidth(7, 190);
     memosSheet.setColumnWidth(8, 190);
     memosSheet.setColumnWidth(9, 100);
+    memosSheet.setColumnWidth(10, 120);
+    memosSheet.setColumnWidth(11, 90);
   } else {
     ensureMemoSchema_(memosSheet);
   }
@@ -98,6 +106,8 @@ function setupSheets() {
       now,
       now,
       false,
+      '1',
+      1,
     ]);
   }
 
@@ -105,22 +115,106 @@ function setupSheets() {
 }
 
 /**
- * 既存の Memos シートに is_private 列が無い場合は自動で9列目に追加する
+ * 既存の Memos シートに is_private / user_memo_no / revision 列が無い場合は自動追加し、
+ * user_memo_no が空欄の既存行のみ owner_id 別に 1, 2, 3... を初回付与する。
+ * ※ 既に user_memo_no が入っている行は絶対に上書きしない。
  */
 function ensureMemoSchema_(memosSheet) {
-  const lastCol = memosSheet.getLastColumn();
-  if (lastCol < 1 || memosSheet.getLastRow() < 1) return;
-  const headers = memosSheet.getRange(1, 1, 1, lastCol).getValues()[0].map((h) => String(h).trim());
-  if (headers.indexOf('is_private') === -1) {
-    const newCol = lastCol + 1;
-    const cell = memosSheet.getRange(1, newCol);
-    cell
-      .setValue('is_private')
-      .setBackground('#0f766e')
-      .setFontColor('#ffffff')
-      .setFontWeight('bold')
-      .setVerticalAlignment('middle');
-    memosSheet.setColumnWidth(newCol, 100);
+  const lastRow = memosSheet.getLastRow();
+  let lastCol = memosSheet.getLastColumn();
+  if (lastCol < 1 || lastRow < 1) return;
+
+  const headers = memosSheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map((h) => String(h).trim());
+
+  const requiredCols = [
+    { name: 'is_private', width: 100, textFormat: false },
+    { name: 'user_memo_no', width: 120, textFormat: true },
+    { name: 'revision', width: 90, textFormat: false },
+  ];
+
+  let addedMemoNoCol = false;
+  requiredCols.forEach((colDef) => {
+    let idx = headers.indexOf(colDef.name);
+    if (idx === -1) {
+      lastCol += 1;
+      const cell = memosSheet.getRange(1, lastCol);
+      cell
+        .setValue(colDef.name)
+        .setBackground('#0f766e')
+        .setFontColor('#ffffff')
+        .setFontWeight('bold')
+        .setVerticalAlignment('middle');
+      memosSheet.setColumnWidth(lastCol, colDef.width);
+      if (colDef.textFormat) {
+        memosSheet.getRange(1, lastCol, Math.max(memosSheet.getMaxRows(), 2), 1).setNumberFormat('@');
+        addedMemoNoCol = true;
+      }
+      headers.push(colDef.name);
+    } else if (colDef.textFormat) {
+      // 既存列でも「5-1」が日付変換されないようテキスト書式 @ を保証
+      memosSheet.getRange(2, idx + 1, Math.max(lastRow, 1), 1).setNumberFormat('@');
+    }
+  });
+
+  // 空欄の user_memo_no / revision がある既存行のみ安全にバックフィル（既存値は絶対不変）
+  if (lastRow >= 2) {
+    const memoNoColIdx = headers.indexOf('user_memo_no');
+    const revColIdx = headers.indexOf('revision');
+    const ownerColIdx = headers.indexOf('owner_id');
+    const memoIdColIdx = headers.indexOf('memo_id');
+    const createdColIdx = headers.indexOf('created_at');
+
+    if (memoNoColIdx === -1 || revColIdx === -1 || ownerColIdx === -1) return;
+
+    const values = memosSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    const usedByOwner = {};
+    const needBackfill = [];
+
+    for (let i = 0; i < values.length; i++) {
+      const row = values[i];
+      const memoId = String(row[memoIdColIdx] || '').trim();
+      if (!memoId) continue;
+      const ownerId = String(row[ownerColIdx] || '').trim();
+      const existingNo = normalizeMemoNo_(row[memoNoColIdx]);
+      const existingRev = parseRevision_(row[revColIdx]);
+
+      if (!usedByOwner[ownerId]) usedByOwner[ownerId] = {};
+      if (existingNo !== '') {
+        usedByOwner[ownerId][existingNo] = true;
+      }
+      if (existingNo === '' || !existingRev) {
+        needBackfill.push({
+          index: i,
+          rowNumber: i + 2,
+          ownerId,
+          createdAt: toIsoString_(row[createdColIdx]),
+          missingNo: existingNo === '',
+          missingRev: !existingRev,
+        });
+      }
+    }
+
+    if (needBackfill.length > 0 || addedMemoNoCol) {
+      // 作成日時順に空き整数番号を割り当て
+      needBackfill.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+      needBackfill.forEach((item) => {
+        if (!usedByOwner[item.ownerId]) usedByOwner[item.ownerId] = {};
+        if (item.missingNo) {
+          const nextNo = allocateNextSimpleNo_(usedByOwner[item.ownerId]);
+          usedByOwner[item.ownerId][nextNo] = true;
+          memosSheet
+            .getRange(item.rowNumber, memoNoColIdx + 1)
+            .setNumberFormat('@')
+            .setValue(nextNo);
+        }
+        if (item.missingRev) {
+          memosSheet.getRange(item.rowNumber, revColIdx + 1).setValue(1);
+        }
+      });
+    }
   }
 }
 
@@ -144,7 +238,7 @@ function doGet(e) {
       return jsonResponse_({
         ok: true,
         service: 'shared-memo-sheet-api',
-        version: '2.1.0',
+        version: API_VERSION,
         timestamp: new Date().toISOString(),
       });
     }
@@ -171,7 +265,7 @@ function doPost(e) {
         return jsonResponse_({
           ok: true,
           service: 'shared-memo-sheet-api',
-          version: '2.1.0',
+          version: API_VERSION,
           timestamp: new Date().toISOString(),
         });
       case 'listUsers':
@@ -184,6 +278,8 @@ function doPost(e) {
         return jsonResponse_(handleBootstrap_(payload));
       case 'saveMemo':
         return jsonResponse_(withLock_(() => handleSaveMemo_(payload)));
+      case 'syncBatch':
+        return jsonResponse_(withLock_(() => handleSyncBatch_(payload)));
       case 'setLastMemo':
         return jsonResponse_(withLock_(() => handleSetLastMemo_(payload)));
       case 'deleteMemoPermanent':
@@ -249,17 +345,19 @@ function handleRegisterUser_(payload) {
       '- [ ] 備忘録やURLを書き留める',
     ].join('\n');
 
-    memosSheet.appendRow([
-      initialMemoId,
-      userId,
-      '最初の共有メモ',
-      welcomeContent,
-      false,
-      false,
-      now,
-      now,
-      false,
-    ]);
+    appendMemoRow_(memosSheet, {
+      memo_id: initialMemoId,
+      owner_id: userId,
+      title: '最初の共有メモ',
+      content: welcomeContent,
+      pinned: false,
+      archived: false,
+      created_at: now,
+      updated_at: now,
+      is_private: false,
+      user_memo_no: '1',
+      revision: 1,
+    });
   }
 
   usersSheet.appendRow([
@@ -294,6 +392,8 @@ function handleBootstrap_(payload) {
     return { ok: false, error: 'USER_NOT_FOUND' };
   }
 
+  const memosSheet = getRequiredSheet_(SHEET_MEMOS);
+  ensureMemoSchema_(memosSheet);
   const memos = getVisibleMemosForUser_(userId);
   return {
     ok: true,
@@ -310,103 +410,95 @@ function handleSaveMemo_(payload) {
     return { ok: false, error: 'USER_NOT_FOUND' };
   }
 
-  const memo = payload.memo || {};
-  const memoId = String(memo.memo_id || '').trim() || generateId_('memo');
-  const title = String(memo.title != null ? memo.title : '');
-  const content = String(memo.content != null ? memo.content : '');
-  const pinned = Boolean(memo.pinned);
-  const archived = Boolean(memo.archived);
-  const requestedPrivate = Boolean(memo.is_private);
-  const baseUpdatedAt = String(memo.base_updated_at || '');
-  const force = Boolean(memo.force);
+  const memosSheet = getRequiredSheet_(SHEET_MEMOS);
+  ensureMemoSchema_(memosSheet);
+  const userNameMap = buildUserNameMap_();
+  const result = upsertMemoInternal_(memosSheet, user, payload.memo || {}, userNameMap);
+
+  if (!result.ok) {
+    return result;
+  }
+  return {
+    ok: true,
+    memo: result.memo,
+    reassigned_from: result.reassigned_from || '',
+  };
+}
+
+/**
+ * Android オフライン一括同期エンドポイント（LockService 内で原子実行）
+ * - operations: [{ op: 'CREATE' | 'UPDATE' | 'DELETE', memo: {...}, memo_id }]
+ * - last_memo: { last_memo_id, last_opened_at } (任意)
+ * 返却: { ok, results, user, memos, server_time }
+ */
+function handleSyncBatch_(payload) {
+  const userId = String(payload.user_id || '').trim();
+  const user = findUserById_(userId);
+  if (!user) {
+    return { ok: false, error: 'USER_NOT_FOUND' };
+  }
 
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
   ensureMemoSchema_(memosSheet);
-  const rows = readTableWithRowIndex_(memosSheet);
-  const existing = rows.find((r) => String(r.data.memo_id) === memoId);
-  const now = new Date().toISOString();
   const userNameMap = buildUserNameMap_();
+  const operations = Array.isArray(payload.operations) ? payload.operations : [];
+  const results = [];
 
-  if (existing) {
-    const originalOwnerId = String(existing.data.owner_id || userId).trim();
-    const existingPrivate = parseBool_(existing.data.is_private);
+  for (let i = 0; i < operations.length; i++) {
+    const item = operations[i] || {};
+    const op = String(item.op || 'UPSERT').toUpperCase();
 
-    // 他人の非公開メモは編集不可
-    if (existingPrivate && originalOwnerId !== userId) {
-      return { ok: false, error: 'FORBIDDEN' };
+    if (op === 'DELETE') {
+      const targetId = String(item.memo_id || (item.memo && item.memo.memo_id) || '').trim();
+      const delRes = deleteMemoInternal_(memosSheet, userId, targetId);
+      results.push({
+        memo_id: targetId,
+        op: 'DELETE',
+        status: delRes.ok ? 'DELETED' : delRes.error,
+      });
+      continue;
     }
 
-    // 公開/非公開の切替は本来の持ち主のみ許可（他人が追記しても元の公開設定を維持）
-    const nextPrivate = originalOwnerId === userId ? requestedPrivate : existingPrivate;
-
-    const serverUpdatedAt = String(existing.data.updated_at || '');
-    if (!force && baseUpdatedAt && serverUpdatedAt && baseUpdatedAt !== serverUpdatedAt) {
-      return {
-        ok: false,
-        error: 'CONFLICT',
-        server_memo: normalizeMemo_(existing.data, userNameMap),
-      };
+    const memoInput = item.memo || item;
+    const upsertRes = upsertMemoInternal_(memosSheet, user, memoInput, userNameMap);
+    if (upsertRes.ok) {
+      results.push({
+        memo_id: upsertRes.memo.memo_id,
+        op,
+        status: upsertRes.status, // 'CREATED' | 'UPDATED' | 'NO_OP'
+        assigned_user_memo_no: upsertRes.memo.user_memo_no,
+        reassigned_from: upsertRes.reassigned_from || '',
+        revision: upsertRes.memo.revision,
+        memo: upsertRes.memo,
+      });
+    } else {
+      results.push({
+        memo_id: String(memoInput.memo_id || ''),
+        op,
+        status: upsertRes.error, // 'CONFLICT' | 'FORBIDDEN'
+        server_memo: upsertRes.server_memo || null,
+      });
     }
-
-    const createdAt = String(existing.data.created_at || now);
-    const rowValues = [
-      memoId,
-      originalOwnerId,
-      title,
-      content,
-      pinned,
-      archived,
-      createdAt,
-      now,
-      nextPrivate,
-    ];
-    memosSheet.getRange(existing.rowIndex, 1, 1, MEMO_HEADERS.length).setValues([rowValues]);
-
-    return {
-      ok: true,
-      memo: {
-        memo_id: memoId,
-        owner_id: originalOwnerId,
-        owner_name: userNameMap[originalOwnerId] || user.display_name,
-        title,
-        content,
-        pinned,
-        archived,
-        is_private: nextPrivate,
-        created_at: createdAt,
-        updated_at: now,
-      },
-    };
   }
 
-  // 新規作成（デフォルトは共有：is_private = false）
-  const rowValues = [
-    memoId,
-    userId,
-    title,
-    content,
-    pinned,
-    archived,
-    now,
-    now,
-    requestedPrivate,
-  ];
-  memosSheet.appendRow(rowValues);
+  // 最後に開いたメモの同期（任意）
+  if (payload.last_memo && payload.last_memo.last_memo_id) {
+    updateLastMemoInternal_(
+      userId,
+      String(payload.last_memo.last_memo_id).trim(),
+      String(payload.last_memo.last_opened_at || '').trim()
+    );
+  }
+
+  const latestUser = findUserById_(userId) || user;
+  const latestMemos = getVisibleMemosForUser_(userId);
 
   return {
     ok: true,
-    memo: {
-      memo_id: memoId,
-      owner_id: userId,
-      owner_name: user.display_name,
-      title,
-      content,
-      pinned,
-      archived,
-      is_private: requestedPrivate,
-      created_at: now,
-      updated_at: now,
-    },
+    results,
+    user: latestUser,
+    memos: latestMemos,
+    server_time: new Date().toISOString(),
   };
 }
 
@@ -414,7 +506,213 @@ function handleSetLastMemo_(payload) {
   const userId = String(payload.user_id || '').trim();
   const lastMemoId = String(payload.last_memo_id || '').trim();
   const clientOpenedAt = String(payload.last_opened_at || '').trim();
+  return updateLastMemoInternal_(userId, lastMemoId, clientOpenedAt);
+}
 
+function handleDeleteMemoPermanent_(payload) {
+  const userId = String(payload.user_id || '').trim();
+  const memoId = String(payload.memo_id || '').trim();
+  if (!findUserById_(userId)) {
+    return { ok: false, error: 'USER_NOT_FOUND' };
+  }
+  const memosSheet = getRequiredSheet_(SHEET_MEMOS);
+  return deleteMemoInternal_(memosSheet, userId, memoId);
+}
+
+/* ============================================================================
+ * Core Upsert / Branch Numbering / Delete Helpers
+ * ============================================================================ */
+
+/**
+ * メモの作成・更新（既存番号は絶対非上書き・衝突時は枝番で新規採番）
+ */
+function upsertMemoInternal_(memosSheet, user, memo, userNameMap) {
+  const userId = user.user_id;
+  const memoId = String(memo.memo_id || '').trim() || generateId_('memo');
+  const title = String(memo.title != null ? memo.title : '');
+  const content = String(memo.content != null ? memo.content : '');
+  const pinned = Boolean(memo.pinned);
+  const archived = Boolean(memo.archived);
+  const requestedPrivate = Boolean(memo.is_private);
+  const requestedNo = normalizeMemoNo_(memo.user_memo_no);
+  const baseRevision = parseRevision_(memo.base_revision);
+  const baseUpdatedAt = String(memo.base_updated_at || '');
+  const force = Boolean(memo.force);
+
+  const table = readTableWithHeaderInfo_(memosSheet);
+  const rows = table.rows;
+  const existing = rows.find((r) => String(r.data.memo_id || '').trim() === memoId);
+  const now = new Date().toISOString();
+
+  // ---- 既存メモの更新（memo_id 一致） ----
+  if (existing) {
+    const originalOwnerId = String(existing.data.owner_id || userId).trim();
+    const existingPrivate = parseBool_(existing.data.is_private);
+    // 既存の確定番号は絶対に書き換えない（物理ロック）
+    const existingNo = normalizeMemoNo_(existing.data.user_memo_no);
+    const currentRev = parseRevision_(existing.data.revision) || 1;
+
+    if (existingPrivate && originalOwnerId !== userId) {
+      return { ok: false, error: 'FORBIDDEN' };
+    }
+
+    const nextPrivate = originalOwnerId === userId ? requestedPrivate : existingPrivate;
+
+    // 競合検知（revision 優先、未指定の旧PWAクライアントは base_updated_at で比較）
+    const serverUpdatedAt = toIsoString_(existing.data.updated_at);
+    const hasRevConflict = baseRevision > 0 && baseRevision !== currentRev;
+    const hasTimeConflict =
+      baseRevision === 0 && baseUpdatedAt && serverUpdatedAt && baseUpdatedAt !== serverUpdatedAt;
+
+    if (!force && (hasRevConflict || hasTimeConflict)) {
+      const sameContent =
+        String(existing.data.title != null ? existing.data.title : '') === title &&
+        String(existing.data.content != null ? existing.data.content : '') === content &&
+        parseBool_(existing.data.pinned) === pinned &&
+        parseBool_(existing.data.archived) === archived &&
+        existingPrivate === nextPrivate;
+
+      if (sameContent) {
+        return {
+          ok: true,
+          status: 'NO_OP',
+          memo: normalizeMemo_(existing.data, userNameMap),
+        };
+      }
+      return {
+        ok: false,
+        error: 'CONFLICT',
+        server_memo: normalizeMemo_(existing.data, userNameMap),
+      };
+    }
+
+    const createdAt = toIsoString_(existing.data.created_at) || now;
+    const nextRev = currentRev + 1;
+    const assignedNo =
+      existingNo !== ''
+        ? existingNo
+        : allocateNextSimpleNo_(collectUsedNosForOwner_(rows, originalOwnerId));
+
+    const updatedObj = {
+      memo_id: memoId,
+      owner_id: originalOwnerId,
+      title,
+      content,
+      pinned,
+      archived,
+      created_at: createdAt,
+      updated_at: now,
+      is_private: nextPrivate,
+      user_memo_no: assignedNo,
+      revision: nextRev,
+    };
+    writeMemoRowByHeaders_(memosSheet, existing.rowIndex, table.headers, updatedObj);
+
+    return {
+      ok: true,
+      status: 'UPDATED',
+      memo: {
+        ...updatedObj,
+        owner_name: userNameMap[originalOwnerId] || user.display_name,
+      },
+    };
+  }
+
+  // ---- 新規作成（memo_id 未存在） ----
+  // 該当ユーザー（owner_id）の使用済み番号を全行（ゴミ箱含む）から収集
+  const usedNos = collectUsedNosForOwner_(rows, userId);
+  let assignedNo = '';
+  let reassignedFrom = '';
+  let finalContent = content;
+
+  if (requestedNo !== '') {
+    if (!usedNos[requestedNo]) {
+      // 競合なし：希望番号そのまま採用
+      assignedNo = requestedNo;
+    } else {
+      // 競合あり：既存番号は絶対上書きせず、空いている枝番（5 -> 5-1, 5-2...）を採番
+      assignedNo = allocateBranchNo_(requestedNo, usedNos);
+      reassignedFrom = requestedNo;
+      const noteLine = '※競合元番号: ' + requestedNo;
+      if (finalContent.indexOf(noteLine) === -1) {
+        finalContent = finalContent ? finalContent + '\n' + noteLine : noteLine;
+      }
+    }
+  } else {
+    // Web PWA 等から番号未指定で新規作成：次の空き単純連番を採番
+    assignedNo = allocateNextSimpleNo_(usedNos);
+  }
+
+  const createdObj = {
+    memo_id: memoId,
+    owner_id: userId,
+    title,
+    content: finalContent,
+    pinned,
+    archived,
+    created_at: toIsoString_(memo.created_at) || now,
+    updated_at: now,
+    is_private: requestedPrivate,
+    user_memo_no: assignedNo,
+    revision: 1,
+  };
+  appendMemoRow_(memosSheet, createdObj);
+
+  return {
+    ok: true,
+    status: 'CREATED',
+    reassigned_from: reassignedFrom,
+    memo: {
+      ...createdObj,
+      owner_name: user.display_name,
+    },
+  };
+}
+
+/**
+ * 既存番号マップ（該当ユーザーの全行・ゴミ箱含む）を返す
+ */
+function collectUsedNosForOwner_(rows, ownerId) {
+  const used = {};
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i].data;
+    if (String(r.owner_id || '').trim() !== ownerId) continue;
+    const no = normalizeMemoNo_(r.user_memo_no);
+    if (no !== '') used[no] = true;
+  }
+  return used;
+}
+
+/**
+ * 枝番採番：例 "5" が使用済みなら "5-1" -> "5-2" -> "5-3" ... の空き番号を返す
+ */
+function allocateBranchNo_(baseNo, usedMap) {
+  let suffix = 1;
+  while (usedMap[baseNo + '-' + suffix]) {
+    suffix += 1;
+  }
+  return baseNo + '-' + suffix;
+}
+
+/**
+ * 通常新規作成時の次番号：既存の単純整数番号の最大値 + 1（枝番とは混ぜず、使用済みも回避）
+ */
+function allocateNextSimpleNo_(usedMap) {
+  let maxInt = 0;
+  Object.keys(usedMap).forEach((k) => {
+    if (/^\d+$/.test(k)) {
+      const n = parseInt(k, 10);
+      if (n > maxInt) maxInt = n;
+    }
+  });
+  let candidate = maxInt + 1;
+  while (usedMap[String(candidate)]) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+
+function updateLastMemoInternal_(userId, lastMemoId, clientOpenedAt) {
   const usersSheet = getRequiredSheet_(SHEET_USERS);
   const rows = readTableWithRowIndex_(usersSheet);
   const target = rows.find((r) => String(r.data.user_id).trim() === userId);
@@ -425,7 +723,7 @@ function handleSetLastMemo_(payload) {
   const now = new Date().toISOString();
   const effectiveOpenedAt =
     clientOpenedAt && !isNaN(Date.parse(clientOpenedAt)) ? clientOpenedAt : now;
-  const currentOpenedAt = String(target.data.last_opened_at || '');
+  const currentOpenedAt = toIsoString_(target.data.last_opened_at);
 
   if (currentOpenedAt && Date.parse(currentOpenedAt) > Date.parse(effectiveOpenedAt)) {
     return {
@@ -446,17 +744,9 @@ function handleSetLastMemo_(payload) {
   };
 }
 
-function handleDeleteMemoPermanent_(payload) {
-  const userId = String(payload.user_id || '').trim();
-  const memoId = String(payload.memo_id || '').trim();
-
-  if (!findUserById_(userId)) {
-    return { ok: false, error: 'USER_NOT_FOUND' };
-  }
-
-  const memosSheet = getRequiredSheet_(SHEET_MEMOS);
+function deleteMemoInternal_(memosSheet, userId, memoId) {
   const rows = readTableWithRowIndex_(memosSheet);
-  const target = rows.find((r) => String(r.data.memo_id) === memoId);
+  const target = rows.find((r) => String(r.data.memo_id || '').trim() === memoId);
   if (!target) {
     return { ok: true, deleted: false };
   }
@@ -468,6 +758,26 @@ function handleDeleteMemoPermanent_(payload) {
 
   memosSheet.deleteRow(target.rowIndex);
   return { ok: true, deleted: true, memo_id: memoId };
+}
+
+function appendMemoRow_(memosSheet, memoObj) {
+  const lastCol = memosSheet.getLastColumn();
+  const headers = memosSheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map((h) => String(h).trim());
+  const nextRow = memosSheet.getLastRow() + 1;
+  writeMemoRowByHeaders_(memosSheet, nextRow, headers, memoObj);
+}
+
+function writeMemoRowByHeaders_(memosSheet, rowIndex, headers, memoObj) {
+  const values = headers.map((h) => (memoObj[h] !== undefined ? memoObj[h] : ''));
+  const range = memosSheet.getRange(rowIndex, 1, 1, headers.length);
+  const memoNoIdx = headers.indexOf('user_memo_no');
+  if (memoNoIdx >= 0) {
+    memosSheet.getRange(rowIndex, memoNoIdx + 1).setNumberFormat('@');
+  }
+  range.setValues([values]);
 }
 
 /* ============================================================================
@@ -501,11 +811,6 @@ function buildUserNameMap_() {
   return map;
 }
 
-/**
- * 指定ユーザーに閲覧権限があるメモのみ返す
- * - 共有メモ（is_private !== true）は全員に表示
- * - 非公開メモ（is_private === true）は持ち主本人にのみ表示
- */
 function getVisibleMemosForUser_(userId) {
   const memosSheet = getRequiredSheet_(SHEET_MEMOS);
   const rows = readTable_(memosSheet);
@@ -526,14 +831,26 @@ function normalizeMemo_(row, userNameMap) {
     memo_id: String(row.memo_id || '').trim(),
     owner_id: ownerId,
     owner_name: (userNameMap && userNameMap[ownerId]) || '',
+    user_memo_no: normalizeMemoNo_(row.user_memo_no),
     title: String(row.title != null ? row.title : ''),
     content: String(row.content != null ? row.content : ''),
     pinned: parseBool_(row.pinned),
     archived: parseBool_(row.archived),
     is_private: parseBool_(row.is_private),
+    revision: parseRevision_(row.revision) || 1,
     created_at: toIsoString_(row.created_at),
     updated_at: toIsoString_(row.updated_at),
   };
+}
+
+function normalizeMemoNo_(val) {
+  if (val === null || val === undefined) return '';
+  return String(val).trim();
+}
+
+function parseRevision_(val) {
+  const n = parseInt(val, 10);
+  return isNaN(n) || n < 0 ? 0 : n;
 }
 
 function parseBool_(val) {
@@ -561,13 +878,17 @@ function readTable_(sheet) {
 }
 
 function readTableWithRowIndex_(sheet) {
+  return readTableWithHeaderInfo_(sheet).rows;
+}
+
+function readTableWithHeaderInfo_(sheet) {
   const lastRow = sheet.getLastRow();
   const lastCol = sheet.getLastColumn();
-  if (lastRow < 2 || lastCol < 1) return [];
+  if (lastCol < 1 || lastRow < 1) return { headers: [], rows: [] };
 
   const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   const headers = values[0].map((h) => String(h).trim());
-  const result = [];
+  const rows = [];
 
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
@@ -575,9 +896,9 @@ function readTableWithRowIndex_(sheet) {
     for (let c = 0; c < headers.length; c++) {
       if (headers[c]) obj[headers[c]] = row[c];
     }
-    result.push({ rowIndex: i + 1, data: obj });
+    rows.push({ rowIndex: i + 1, data: obj });
   }
-  return result;
+  return { headers, rows };
 }
 
 function generateId_(prefix) {

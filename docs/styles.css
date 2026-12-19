@@ -407,6 +407,19 @@ textarea {
   white-space: nowrap;
 }
 
+.memo-no-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
 .user-tile.selected {
   border-color: var(--accent);
   background: var(--bg-active);
