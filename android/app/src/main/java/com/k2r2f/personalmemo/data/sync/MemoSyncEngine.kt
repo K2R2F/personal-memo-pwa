@@ -152,6 +152,7 @@ class MemoSyncEngine(
         val operations = mutableListOf<SyncOperation>()
         val reassignments = mutableListOf<NumberReassignment>()
         val preMovedLocals = mutableListOf<MemoEntity>()
+        val localOnlyRemovals = mutableSetOf<String>()
 
         // ---- Step 2: アプリ側の未同期メモと番号競合・同時編集競合をチェック ----
         for (local in pendingMemos) {
@@ -210,6 +211,11 @@ class MemoSyncEngine(
                 SyncState.PENDING_UPDATE -> {
                     val serverMemo = remoteById[local.memoId]
                     if (serverMemo == null) {
+                        // Web等ですでに完全削除されているメモがローカルでもゴミ箱だった場合は再作成せずローカル消去
+                        if (local.archived) {
+                            localOnlyRemovals.add(local.memoId)
+                            continue
+                        }
                         val ownerUsed = usedNosByOwner.getOrPut(local.ownerId) { mutableSetOf() }
                         val targetNo = if (!ownerUsed.contains(local.userMemoNo)) {
                             ownerUsed.add(local.userMemoNo)
@@ -388,7 +394,7 @@ class MemoSyncEngine(
 
         store.applySyncSnapshot(
             updatedLocalMemos = prioritizedUpdated,
-            deletedIds = confirmedDeletedIds.toList(),
+            deletedIds = (confirmedDeletedIds + localOnlyRemovals).toList(),
             remoteMemosToPull = remainingPulls,
             allRemoteKeepIds = keepIds
         )

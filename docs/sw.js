@@ -1,4 +1,4 @@
-const CACHE_NAME = 'personal-memo-pwa-v6';
+const CACHE_NAME = 'personal-memo-pwa-v7';
 const STATIC_ASSETS = [
   './',
   './index.html',

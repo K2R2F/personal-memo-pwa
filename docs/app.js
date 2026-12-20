@@ -359,6 +359,8 @@ const state = {
   dirty: false,
   saveTimer: null,
   isSaving: false,
+  savePromise: null,
+  pendingForce: false,
   conflictContext: null,
   toastTimer: null,
 };
@@ -908,71 +910,101 @@ async function flushSave({ force = false } = {}) {
     state.saveTimer = null;
   }
   const memo = getActiveMemo();
-  if (!memo || !state.session) return;
-  if (!state.dirty && !force) return;
-  if (state.isSaving) return;
+  if (!memo || !state.session) return true;
+  if (!state.dirty && !force) return true;
+
+  // 保存実行中に新しい保存（ゴミ箱移動・追記等）が来た場合は捨てずに完了を待ってから連続実行する
+  if (state.isSaving && state.savePromise) {
+    state.dirty = true;
+    if (force) state.pendingForce = true;
+    return await state.savePromise;
+  }
 
   state.isSaving = true;
-  state.dirty = false;
-  setSaveStatus('保存中...', 'saving');
+  state.pendingForce = Boolean(force);
 
-  const payloadMemo = {
-    memo_id: memo.memo_id,
-    user_memo_no: memo.user_memo_no || '',
-    title: memo.title,
-    content: memo.content,
-    pinned: Boolean(memo.pinned),
-    archived: Boolean(memo.archived),
-    is_private: Boolean(memo.is_private),
-    base_revision: Number(memo.revision) || 0,
-    base_updated_at: memo.updated_at || '',
-    force,
-  };
+  const run = (async () => {
+    let lastSucceeded = true;
+    try {
+      while (state.dirty || state.pendingForce) {
+        const currentMemo = getActiveMemo();
+        if (!currentMemo || !state.session) break;
+        const useForce = state.pendingForce;
+        state.dirty = false;
+        state.pendingForce = false;
 
-  try {
-    const res = await apiRequest({
-      action: 'saveMemo',
-      user_id: state.session.user_id,
-      memo: payloadMemo,
-    });
+        setSaveStatus('保存中...', 'saving');
+        const payloadMemo = {
+          memo_id: currentMemo.memo_id,
+          user_memo_no: currentMemo.user_memo_no || '',
+          title: currentMemo.title,
+          content: currentMemo.content,
+          pinned: Boolean(currentMemo.pinned),
+          archived: Boolean(currentMemo.archived),
+          is_private: Boolean(currentMemo.is_private),
+          base_revision: Number(currentMemo.revision) || 0,
+          base_updated_at: currentMemo.updated_at || '',
+          force: useForce,
+        };
 
-    if (res.ok && res.memo) {
-      const current = getActiveMemo();
-      if (current && current.memo_id === res.memo.memo_id) {
-        current.updated_at = res.memo.updated_at;
-        current.created_at = res.memo.created_at;
-        current.owner_id = res.memo.owner_id;
-        current.owner_name = res.memo.owner_name || current.owner_name;
-        current.is_private = Boolean(res.memo.is_private);
-        current.user_memo_no = res.memo.user_memo_no || current.user_memo_no || '';
-        current.revision = Number(res.memo.revision) || current.revision || 1;
-      } else {
-        replaceMemoInState(res.memo);
-      }
-      state.memos = sortMemos(state.memos);
-      saveUserCache(state.session.user_id);
-      renderMemoList();
-      if (current && current.memo_id === res.memo.memo_id) {
-        el.memoUpdatedAt.textContent = '更新: ' + formatDateTime(res.memo.updated_at);
-        if (current.user_memo_no) {
-          el.memoNoBadge.textContent = '#' + current.user_memo_no;
-          el.memoNoBadge.classList.remove('hidden');
+        lastSucceeded = false;
+        try {
+          const res = await apiRequest({
+            action: 'saveMemo',
+            user_id: state.session.user_id,
+            memo: payloadMemo,
+          });
+
+          if (res.ok && res.memo) {
+            lastSucceeded = true;
+            const latest = getActiveMemo();
+            if (latest && latest.memo_id === res.memo.memo_id) {
+              latest.updated_at = res.memo.updated_at;
+              latest.created_at = res.memo.created_at;
+              latest.owner_id = res.memo.owner_id;
+              latest.owner_name = res.memo.owner_name || latest.owner_name;
+              latest.is_private = Boolean(res.memo.is_private);
+              latest.user_memo_no = res.memo.user_memo_no || latest.user_memo_no || '';
+              latest.revision = Number(res.memo.revision) || latest.revision || 1;
+            } else {
+              replaceMemoInState(res.memo);
+            }
+            state.memos = sortMemos(state.memos);
+            saveUserCache(state.session.user_id);
+            renderMemoList();
+            if (latest && latest.memo_id === res.memo.memo_id) {
+              el.memoUpdatedAt.textContent = '更新: ' + formatDateTime(res.memo.updated_at);
+              if (latest.user_memo_no) {
+                el.memoNoBadge.textContent = '#' + latest.user_memo_no;
+                el.memoNoBadge.classList.remove('hidden');
+              }
+            }
+            setSaveStatus(state.dirty ? '未保存...' : '保存済み ✓', state.dirty ? '' : 'saved');
+          } else if (res.error === 'CONFLICT' && res.server_memo) {
+            openConflictModal(currentMemo, res.server_memo);
+            setSaveStatus('更新競合あり', 'error');
+            break;
+          } else {
+            state.dirty = true;
+            setSaveStatus('保存エラー', 'error');
+            break;
+          }
+        } catch (_) {
+          state.dirty = true;
+          setSaveStatus('オフライン（ローカル保存済）', 'error');
+          break;
         }
       }
-      setSaveStatus(state.dirty ? '未保存...' : '保存済み ✓', state.dirty ? '' : 'saved');
-    } else if (res.error === 'CONFLICT' && res.server_memo) {
-      openConflictModal(memo, res.server_memo);
-      setSaveStatus('更新競合あり', 'error');
-    } else {
-      state.dirty = true;
-      setSaveStatus('保存エラー', 'error');
+    } finally {
+      state.isSaving = false;
+      state.savePromise = null;
+      state.pendingForce = false;
     }
-  } catch (_) {
-    state.dirty = true;
-    setSaveStatus('オフライン（ローカル保存済）', 'error');
-  } finally {
-    state.isSaving = false;
-  }
+    return lastSucceeded;
+  })();
+
+  state.savePromise = run;
+  return await run;
 }
 
 function replaceMemoInState(updatedMemo) {
@@ -1021,10 +1053,19 @@ async function togglePrivacy() {
 async function archiveCurrentMemo() {
   const memo = getActiveMemo();
   if (!memo) return;
+  const prevArchived = memo.archived;
+  const prevPinned = memo.pinned;
   memo.archived = true;
   memo.pinned = false;
   state.dirty = true;
-  await flushSave();
+  // ゴミ箱移動は確実にスプシへ反映（直前の保存完了を待機して送信）
+  const saved = await flushSave({ force: true });
+  if (!saved) {
+    memo.archived = prevArchived;
+    memo.pinned = prevPinned;
+    showToast('ゴミ箱移動の同期に失敗しました。通信状況を確認してください');
+    return;
+  }
 
   const nextId = resolveDefaultMemoId(null, state.memos, state.session ? state.session.user_id : '');
   state.activeMemoId = nextId;
@@ -1050,7 +1091,12 @@ async function restoreCurrentMemo() {
   if (!memo) return;
   memo.archived = false;
   state.dirty = true;
-  await flushSave();
+  const saved = await flushSave({ force: true });
+  if (!saved) {
+    memo.archived = true;
+    showToast('復元の同期に失敗しました。通信状況を確認してください');
+    return;
+  }
 
   state.filter =
     state.session && memo.owner_id === state.session.user_id ? 'mine' : 'all';

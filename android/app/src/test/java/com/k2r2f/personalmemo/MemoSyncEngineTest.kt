@@ -54,6 +54,9 @@ class MemoSyncEngineTest {
             allRemoteKeepIds: List<String>
         ) {
             deletedIds.forEach { memos.remove(it) }
+            // MemoDao.applySyncSnapshot と同じ順序：先にサーバーから消えた SYNCED 行を削除してから upsert
+            val keepSet = allRemoteKeepIds.toSet()
+            memos.entries.removeIf { it.value.syncState == SyncState.SYNCED && it.key !in keepSet }
             // UNIQUE(owner_id, user_memo_no) 制約をテスト内でも厳格に模擬検証
             fun safePut(entity: MemoEntity) {
                 val duplicate = memos.values.firstOrNull {
@@ -70,8 +73,6 @@ class MemoSyncEngineTest {
             }
             updatedLocalMemos.forEach { safePut(it) }
             remoteMemosToPull.forEach { safePut(it) }
-            val keepSet = allRemoteKeepIds.toSet()
-            memos.entries.removeIf { it.value.syncState == SyncState.SYNCED && it.key !in keepSet }
         }
     }
 
@@ -649,5 +650,109 @@ class MemoSyncEngineTest {
         assertTrue(r2.success)
         assertTrue(server.memos["m1"]!!.archived)
         assertEquals(SyncState.SYNCED, local.memos["m1"]!!.syncState)
+    }
+
+    @Test
+    fun sync_whenWebPermanentlyDeletesOldNumberAndCreatesSameNumber_replacesWithoutUniqueViolation() = runTest {
+        val server = FakeGasServer()
+        val local = FakeLocalStore()
+        server.users["u_iwata"] = RemoteUser(userId = "u_iwata", displayName = "岩田")
+        local.users["u_iwata"] = UserEntity(userId = "u_iwata", displayName = "岩田")
+
+        // Android ローカルには旧 #4（m_old）が残っている
+        local.memos["m_old"] = MemoEntity(
+            memoId = "m_old",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "4",
+            title = "Webで完全削除された旧#4",
+            content = "旧データ",
+            archived = true,
+            revision = 2,
+            baseRevision = 2,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:05:00Z",
+            syncState = SyncState.SYNCED
+        )
+
+        // Web側では m_old を完全削除し、新しく #4（m_new）が作られている
+        server.memos["m_new"] = RemoteMemo(
+            memoId = "m_new",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "4",
+            title = "新しく作られた#4",
+            content = "新データ",
+            archived = false,
+            revision = 1,
+            createdAt = "2026-12-20T01:00:00Z",
+            updatedAt = "2026-12-20T01:00:00Z"
+        )
+
+        val outcome = MemoSyncEngine(api = server, store = local).sync("u_iwata")
+        assertTrue(outcome.success)
+        assertNull(local.memos["m_old"])
+        assertNotNull(local.memos["m_new"])
+        assertEquals("4", local.memos["m_new"]?.userMemoNo)
+        assertEquals("新しく作られた#4", local.memos["m_new"]?.title)
+        assertEquals(1, local.memos.size)
+    }
+
+    @Test
+    fun sync_whenWebArchivesAndDeletesMemos_reflectsTrashAndDropsStaleArchivedLocalPending() = runTest {
+        val server = FakeGasServer()
+        val local = FakeLocalStore()
+        server.users["u_iwata"] = RemoteUser(userId = "u_iwata", displayName = "岩田")
+        local.users["u_iwata"] = UserEntity(userId = "u_iwata", displayName = "岩田")
+
+        // m1: Web側でゴミ箱へ移動（archived = true）されたメモ
+        server.memos["m1"] = RemoteMemo(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "Webでゴミ箱に入れたメモ",
+            archived = true,
+            revision = 2
+        )
+        local.memos["m1"] = MemoEntity(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "Webでゴミ箱に入れたメモ",
+            archived = false,
+            revision = 1,
+            baseRevision = 1,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:00:00Z",
+            syncState = SyncState.SYNCED
+        )
+
+        // m2: Web側で完全削除済みだが、Android側では未送信のゴミ箱状態（PENDING_UPDATE + archived=true）だったメモ
+        local.memos["m2"] = MemoEntity(
+            memoId = "m2",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "2",
+            title = "すでにWebで完全削除済み",
+            archived = true,
+            revision = 1,
+            baseRevision = 1,
+            createdAt = "2026-12-20T00:01:00Z",
+            updatedAt = "2026-12-20T00:02:00Z",
+            syncState = SyncState.PENDING_UPDATE
+        )
+
+        val outcome = MemoSyncEngine(api = server, store = local).sync("u_iwata")
+        assertTrue(outcome.success)
+
+        // m1 は Android でもゴミ箱（archived = true）へ移行
+        assertTrue(local.memos["m1"]!!.archived)
+        assertEquals(SyncState.SYNCED, local.memos["m1"]!!.syncState)
+
+        // m2 はサーバーへ復活作成されず、ローカルからも完全削除される
+        assertNull(server.memos["m2"])
+        assertNull(local.memos["m2"])
     }
 }

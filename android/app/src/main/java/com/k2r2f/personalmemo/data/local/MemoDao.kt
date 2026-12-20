@@ -50,8 +50,10 @@ interface MemoDao {
     suspend fun deleteAllSynced()
 
     /**
-     * 番号変更（例: 5 -> 5-1）とスプシ原本（5）の取り込みを1トランザクションで安全実行。
-     * 先に退避側を更新して席を空けてから、スプシ原本を挿入する。
+     * 同期結果の原子的反映（順序が極めて重要）：
+     * 1. 先にサーバーから完全削除された SYNCED 行と今回削除確定した行を消去（旧番号の席を空ける）
+     * 2. 退避・更新済みメモ（例: 5 -> 5-1）を反映
+     * 3. サーバー原本（例: 5）を含む最新メモを取り込む
      */
     @Transaction
     suspend fun applySyncSnapshot(
@@ -61,12 +63,12 @@ interface MemoDao {
         allRemoteKeepIds: List<String>
     ) {
         deletedIds.forEach { deleteById(it) }
-        updatedLocalMemos.forEach { upsert(it) }
-        remoteMemosToPull.forEach { upsert(it) }
         if (allRemoteKeepIds.isEmpty()) {
             deleteAllSynced()
         } else {
             deleteSyncedNotIn(allRemoteKeepIds)
         }
+        updatedLocalMemos.forEach { upsert(it) }
+        remoteMemosToPull.forEach { upsert(it) }
     }
 }
