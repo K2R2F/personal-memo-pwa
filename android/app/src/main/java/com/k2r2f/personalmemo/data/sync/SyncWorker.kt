@@ -18,7 +18,10 @@ class SyncWorker(
         if (userId.isBlank()) return Result.success()
 
         return try {
-            val outcome = app.syncEngine.sync(userId)
+            val outcome = app.syncEngine.sync(userId = userId, waitIfBusy = false)
+            if (outcome.skippedBusy) {
+                return Result.success()
+            }
             if (outcome.success) {
                 prefs.lastSyncAt = Instant.now().toString()
                 prefs.lastSyncMessage = outcome.message

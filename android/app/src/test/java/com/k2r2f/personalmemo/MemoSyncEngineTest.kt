@@ -14,10 +14,13 @@ import com.k2r2f.personalmemo.data.remote.SyncOpResult
 import com.k2r2f.personalmemo.data.sync.BranchNumberResolver
 import com.k2r2f.personalmemo.data.sync.LocalSyncStore
 import com.k2r2f.personalmemo.data.sync.MemoSyncEngine
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,7 +75,9 @@ class MemoSyncEngineTest {
         }
     }
 
-    private class FakeGasServer : MemoApi {
+    private class FakeGasServer(
+        private val onBeforeSyncBatch: (suspend () -> Unit)? = null
+    ) : MemoApi {
         val users = mutableMapOf<String, RemoteUser>()
         val memos = mutableMapOf<String, RemoteMemo>()
 
@@ -88,6 +93,7 @@ class MemoSyncEngineTest {
         }
 
         override suspend fun syncBatch(request: SyncBatchRequest): SyncBatchResponse {
+            onBeforeSyncBatch?.invoke()
             val user = users[request.userId] ?: return SyncBatchResponse(ok = false, error = "USER_NOT_FOUND")
             val results = mutableListOf<SyncOpResult>()
 
@@ -342,5 +348,175 @@ class MemoSyncEngineTest {
         // Android 編集分は枝番 5-1 で安全に退避保存
         assertEquals("5-1", server.memos["memo_copy_5_1"]?.userMemoNo)
         assertEquals("Androidオフライン追記\n※競合元番号: 5", local.memos["memo_copy_5_1"]?.content)
+    }
+
+    @Test
+    fun sync_concurrentDoubleSync_doesNotCauseSelfConflictOrBranchCopy() = runTest {
+        val server = FakeGasServer(onBeforeSyncBatch = { delay(50) })
+        val local = FakeLocalStore()
+        server.users["u_iwata"] = RemoteUser(userId = "u_iwata", displayName = "岩田")
+        local.users["u_iwata"] = UserEntity(userId = "u_iwata", displayName = "岩田")
+
+        server.memos["m1"] = RemoteMemo(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "テスト",
+            content = "初期",
+            revision = 1
+        )
+        local.memos["m1"] = MemoEntity(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "テスト",
+            content = "更新後",
+            revision = 1,
+            baseRevision = 1,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:10:00Z",
+            syncState = SyncState.PENDING_UPDATE
+        )
+
+        val engine = MemoSyncEngine(api = server, store = local)
+        // ViewModel と WorkManager の同時起動を再現
+        val first = async { engine.sync("u_iwata", waitIfBusy = false) }
+        val second = async { engine.sync("u_iwata", waitIfBusy = false) }
+        val r1 = first.await()
+        val r2 = second.await()
+
+        assertTrue(r1.success && r2.success)
+        assertTrue(r1.skippedBusy || r2.skippedBusy)
+        // 自己競合による枝番コピーは絶対に作られない
+        assertEquals(1, server.memos.size)
+        assertEquals(1, local.memos.size)
+        assertEquals("1", server.memos["m1"]?.userMemoNo)
+        assertEquals("更新後", server.memos["m1"]?.content)
+    }
+
+    @Test
+    fun sync_whenEditedDuringInFlightSync_preservesNewTextAndAvoidsSelfConflictNextSync() = runTest {
+        val local = FakeLocalStore()
+        var injectedEdit = false
+        val server = FakeGasServer(
+            onBeforeSyncBatch = {
+                // 同期通信の最中にユーザーが追い打ち編集した状況を再現
+                if (!injectedEdit) {
+                    injectedEdit = true
+                    val cur = local.memos["m1"]!!
+                    local.memos["m1"] = cur.copy(
+                        content = "1回目の入力 + 同期中の追い打ち入力",
+                        updatedAt = "2026-12-20T00:10:05Z",
+                        syncState = SyncState.PENDING_UPDATE
+                    )
+                }
+            }
+        )
+        server.users["u_iwata"] = RemoteUser(userId = "u_iwata", displayName = "岩田")
+        local.users["u_iwata"] = UserEntity(userId = "u_iwata", displayName = "岩田")
+        server.memos["m1"] = RemoteMemo(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "メモ1",
+            content = "初期",
+            revision = 1
+        )
+        local.memos["m1"] = MemoEntity(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "メモ1",
+            content = "1回目の入力",
+            revision = 1,
+            baseRevision = 1,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:10:00Z",
+            syncState = SyncState.PENDING_UPDATE
+        )
+
+        val engine = MemoSyncEngine(api = server, store = local)
+        val firstOutcome = engine.sync("u_iwata")
+        assertTrue(firstOutcome.success)
+
+        // 同期中に打った文字が巻き戻らず保持され、baseRevision がサーバー最新(2)に引き上がっている
+        assertEquals("1回目の入力 + 同期中の追い打ち入力", local.memos["m1"]?.content)
+        assertEquals(SyncState.PENDING_UPDATE, local.memos["m1"]?.syncState)
+        assertEquals(2, local.memos["m1"]?.baseRevision)
+
+        // 次の同期でも自己競合せず、そのまま最新内容がサーバーへ反映される
+        val secondOutcome = engine.sync("u_iwata")
+        assertTrue(secondOutcome.success)
+        assertTrue(secondOutcome.reassignments.isEmpty())
+        assertEquals(1, server.memos.size)
+        assertEquals("1回目の入力 + 同期中の追い打ち入力", server.memos["m1"]?.content)
+        assertEquals(SyncState.SYNCED, local.memos["m1"]?.syncState)
+    }
+
+    @Test
+    fun sync_whenDeletedDuringInFlightSync_doesNotResurrectAndDeletesOnNextSync() = runTest {
+        val local = FakeLocalStore()
+        var deletedDuringSync = false
+        val server = FakeGasServer(
+            onBeforeSyncBatch = {
+                // 同期通信の最中にユーザーがメモを完全削除（PENDING_DELETE）した状況を再現
+                if (!deletedDuringSync) {
+                    deletedDuringSync = true
+                    val cur = local.memos["m2"]!!
+                    local.memos["m2"] = cur.copy(
+                        syncState = SyncState.PENDING_DELETE,
+                        updatedAt = "2026-12-20T00:15:00Z"
+                    )
+                }
+            }
+        )
+        server.users["u_iwata"] = RemoteUser(userId = "u_iwata", displayName = "岩田")
+        local.users["u_iwata"] = UserEntity(userId = "u_iwata", displayName = "岩田")
+
+        server.memos["m1"] = RemoteMemo(memoId = "m1", ownerId = "u_iwata", ownerName = "岩田", userMemoNo = "1", title = "残すメモ", revision = 1)
+        server.memos["m2"] = RemoteMemo(memoId = "m2", ownerId = "u_iwata", ownerName = "岩田", userMemoNo = "2", title = "消すメモ", revision = 1)
+        local.memos["m1"] = MemoEntity(
+            memoId = "m1",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "1",
+            title = "残すメモ（編集）",
+            content = "更新",
+            revision = 1,
+            baseRevision = 1,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:10:00Z",
+            syncState = SyncState.PENDING_UPDATE
+        )
+        local.memos["m2"] = MemoEntity(
+            memoId = "m2",
+            ownerId = "u_iwata",
+            ownerName = "岩田",
+            userMemoNo = "2",
+            title = "消すメモ",
+            content = "",
+            revision = 1,
+            baseRevision = 1,
+            createdAt = "2026-12-20T00:01:00Z",
+            updatedAt = "2026-12-20T00:01:00Z",
+            syncState = SyncState.SYNCED
+        )
+
+        val engine = MemoSyncEngine(api = server, store = local)
+        val first = engine.sync("u_iwata")
+        assertTrue(first.success)
+
+        // 1回目の同期応答に m2 が残っていても、ローカルの PENDING_DELETE は絶対に復活（SYNCED化）しない
+        assertEquals(SyncState.PENDING_DELETE, local.memos["m2"]?.syncState)
+
+        // 2回目の同期でサーバーからもローカルからも完全に消える
+        val second = engine.sync("u_iwata")
+        assertTrue(second.success)
+        assertNull(server.memos["m2"])
+        assertNull(local.memos["m2"])
     }
 }

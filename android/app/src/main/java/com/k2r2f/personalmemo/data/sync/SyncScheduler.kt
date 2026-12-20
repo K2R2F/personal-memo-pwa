@@ -27,7 +27,8 @@ class SyncScheduler(
     }
 
     /**
-     * オフライン保存後に呼ぶ：インターネット接続復帰と同時に自動同期を実行する。
+     * オフライン失敗時・アプリ終了時専用：インターネット接続復帰と同時に自動同期を実行する。
+     * ExistingWorkPolicy.KEEP により重複予約・二重起動を防ぐ。
      */
     fun scheduleOnNetworkReconnect() {
         if (!prefs.autoSyncEnabled) return
@@ -38,7 +39,7 @@ class SyncScheduler(
 
         workManager.enqueueUniqueWork(
             UNIQUE_ONE_TIME_SYNC,
-            ExistingWorkPolicy.REPLACE,
+            ExistingWorkPolicy.KEEP,
             req
         )
     }

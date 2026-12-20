@@ -8,8 +8,6 @@ import com.k2r2f.personalmemo.data.local.MemoEntity
 import com.k2r2f.personalmemo.data.local.SyncState
 import com.k2r2f.personalmemo.data.local.UserEntity
 import com.k2r2f.personalmemo.data.sync.BranchNumberResolver
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,7 +84,6 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
-    private var autoSyncDebounceJob: Job? = null
     private var initialRestoreDone = false
 
     init {
@@ -150,9 +147,32 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
         }
     }
 
+    /**
+     * フォアグラウンド復帰時：一覧画面にいるときだけ自動同期（編集中は入力を邪魔しない）
+     */
     fun onAppForegrounded() {
-        if (app.prefs.activeUserId.isNotBlank() && app.prefs.autoSyncEnabled) {
+        val state = _uiState.value
+        if (
+            app.prefs.activeUserId.isNotBlank() &&
+            app.prefs.autoSyncEnabled &&
+            state.screen == Screen.LIST
+        ) {
             syncNow(manual = false)
+        }
+    }
+
+    /**
+     * アプリがバックグラウンドへ回った時（ON_STOP）：未同期があれば WorkManager に安全同期を予約
+     */
+    fun onAppBackgrounded() {
+        val userId = app.prefs.activeUserId
+        if (userId.isBlank() || !app.prefs.autoSyncEnabled) return
+        viewModelScope.launch {
+            val hasPendingMemos = app.database.memoDao().getPendingOperations().isNotEmpty()
+            val userDirty = app.database.userDao().getById(userId)?.lastMemoDirty == true
+            if (hasPendingMemos || userDirty) {
+                app.syncScheduler.scheduleOnNetworkReconnect()
+            }
         }
     }
 
@@ -179,7 +199,6 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                     _uiState.update { it.copy(snackbarMessage = "ユーザー取得失敗: ${res.error}") }
                 }
             } catch (e: Exception) {
-                // オフラインでもキャッシュ済みユーザーがいれば選択可能
                 val cachedCount = app.database.userDao().getAll().size
                 val msg = if (cachedCount > 0) {
                     "オフライン：保存済みユーザーから選択できます"
@@ -205,7 +224,6 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                     filter = Filter.MINE
                 )
             }
-            // ローカルに既にあるメモから即復元を試みつつ、裏で同期
             val localMemos = app.database.memoDao().getAllSnapshot()
             val resolved = resolveDefaultMemo(user.lastMemoId, localMemos, user.userId)
             if (resolved != null) {
@@ -218,7 +236,9 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                     )
                 }
             }
-            syncNow(manual = false)
+            if (app.prefs.autoSyncEnabled) {
+                syncNow(manual = false)
+            }
         }
     }
 
@@ -249,7 +269,7 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                 } else {
                     _uiState.update { it.copy(snackbarMessage = "作成エラー: ${res.error}") }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _uiState.update { it.copy(snackbarMessage = "新規ユーザー追加にはネット接続が必要です") }
             } finally {
                 _uiState.update { it.copy(isLoadingUsers = false) }
@@ -278,8 +298,17 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
         _uiState.update { it.copy(searchQuery = query) }
     }
 
-    fun navigateToList() {
-        _uiState.update { it.copy(screen = Screen.LIST) }
+    /**
+     * エディタから「← 戻る」を押したとき：最新下書きをローカル保存し、区切り同期を1回だけ実行
+     */
+    fun leaveEditorToList(memoId: String, title: String, content: String) {
+        viewModelScope.launch {
+            persistDraftInternal(memoId, title, content)
+            _uiState.update { it.copy(screen = Screen.LIST) }
+            if (app.prefs.autoSyncEnabled) {
+                syncNow(manual = false)
+            }
+        }
     }
 
     fun openMemo(memo: MemoEntity) {
@@ -299,7 +328,6 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                     openedAt = now,
                     dirty = true
                 )
-                scheduleAutoSyncDebounced()
             }
         }
     }
@@ -340,62 +368,101 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                     screen = Screen.EDITOR
                 )
             }
-            scheduleAutoSyncDebounced()
         }
     }
 
-    fun updateActiveTitle(newTitle: String) {
-        mutateActiveMemo { it.copy(title = newTitle) }
-    }
-
-    fun updateActiveContent(newContent: String) {
-        mutateActiveMemo { it.copy(content = newContent) }
-    }
-
-    fun toggleActivePin() {
-        mutateActiveMemo(immediateSync = true) { it.copy(pinned = !it.pinned) }
-    }
-
-    fun toggleActivePrivacy() {
-        val userId = _uiState.value.activeUser?.userId ?: return
-        val current = _uiState.value.activeMemo ?: return
-        if (current.ownerId != userId || current.archived) return
-        val nextPrivate = !current.isPrivate
-        mutateActiveMemo(immediateSync = true) { it.copy(isPrivate = nextPrivate) }
-        _uiState.update {
-            it.copy(
-                filter = if (nextPrivate && it.filter == Filter.ALL) Filter.MINE else it.filter,
-                snackbarMessage = if (nextPrivate) "自分のみの非公開にしました" else "全員に共有しました"
-            )
-        }
-    }
-
-    fun archiveActiveMemo() {
-        mutateActiveMemo(immediateSync = true) { it.copy(archived = true, pinned = false) }
-        _uiState.update {
-            it.copy(
-                screen = Screen.LIST,
-                snackbarMessage = "ゴミ箱へ移動しました"
-            )
-        }
-    }
-
-    fun restoreActiveMemo() {
-        val current = _uiState.value.activeMemo ?: return
-        mutateActiveMemo(immediateSync = true) { it.copy(archived = false) }
-        _uiState.update {
-            it.copy(
-                filter = if (current.ownerId == it.activeUser?.userId) Filter.MINE else Filter.ALL,
-                snackbarMessage = "メモを元に戻しました"
-            )
-        }
-    }
-
-    fun deleteActiveMemoForever() {
-        val current = _uiState.value.activeMemo ?: return
+    /**
+     * 入力中の下書きを端末内 Room DB だけに静かに保存（外部同期は一切発火しない）
+     */
+    fun saveDraftLocal(memoId: String, title: String, content: String) {
         viewModelScope.launch {
+            persistDraftInternal(memoId, title, content)
+        }
+    }
+
+    private suspend fun persistDraftInternal(memoId: String, title: String, content: String) {
+        val current = app.database.memoDao().getById(memoId) ?: return
+        if (current.archived) return
+        if (current.title == title && current.content == content) return
+
+        val nextSyncState = if (current.syncState == SyncState.PENDING_CREATE) {
+            SyncState.PENDING_CREATE
+        } else {
+            SyncState.PENDING_UPDATE
+        }
+        val keepBaseRev = if (current.syncState == SyncState.SYNCED) {
+            current.revision
+        } else {
+            current.baseRevision
+        }
+        app.database.memoDao().upsert(
+            current.copy(
+                title = title,
+                content = content,
+                updatedAt = Instant.now().toString(),
+                syncState = nextSyncState,
+                baseRevision = keepBaseRev
+            )
+        )
+    }
+
+    fun toggleActivePin(memoId: String, currentTitle: String, currentContent: String) {
+        viewModelScope.launch {
+            persistDraftInternal(memoId, currentTitle, currentContent)
+            mutateMemoLocal(memoId) { it.copy(pinned = !it.pinned) }
+        }
+    }
+
+    fun toggleActivePrivacy(memoId: String, currentTitle: String, currentContent: String) {
+        val userId = _uiState.value.activeUser?.userId ?: return
+        viewModelScope.launch {
+            persistDraftInternal(memoId, currentTitle, currentContent)
+            val current = app.database.memoDao().getById(memoId) ?: return@launch
+            if (current.ownerId != userId || current.archived) return@launch
+            val nextPrivate = !current.isPrivate
+            mutateMemoLocal(memoId) { it.copy(isPrivate = nextPrivate) }
+            _uiState.update {
+                it.copy(
+                    filter = if (nextPrivate && it.filter == Filter.ALL) Filter.MINE else it.filter,
+                    snackbarMessage = if (nextPrivate) "自分のみの非公開にしました" else "全員に共有しました"
+                )
+            }
+        }
+    }
+
+    fun archiveActiveMemo(memoId: String, currentTitle: String, currentContent: String) {
+        viewModelScope.launch {
+            persistDraftInternal(memoId, currentTitle, currentContent)
+            mutateMemoLocal(memoId) { it.copy(archived = true, pinned = false) }
+            _uiState.update {
+                it.copy(
+                    screen = Screen.LIST,
+                    snackbarMessage = "ゴミ箱へ移動しました"
+                )
+            }
+            if (app.prefs.autoSyncEnabled) {
+                syncNow(manual = false)
+            }
+        }
+    }
+
+    fun restoreActiveMemo(memoId: String) {
+        viewModelScope.launch {
+            val current = app.database.memoDao().getById(memoId) ?: return@launch
+            mutateMemoLocal(memoId) { it.copy(archived = false) }
+            _uiState.update {
+                it.copy(
+                    filter = if (current.ownerId == it.activeUser?.userId) Filter.MINE else Filter.ALL,
+                    snackbarMessage = "メモを元に戻しました"
+                )
+            }
+        }
+    }
+
+    fun deleteActiveMemoForever(memoId: String) {
+        viewModelScope.launch {
+            val current = app.database.memoDao().getById(memoId) ?: return@launch
             if (current.syncState == SyncState.PENDING_CREATE) {
-                // まだサーバー未登録ならローカルから即消去
                 app.database.memoDao().deleteById(current.memoId)
             } else {
                 app.database.memoDao().upsert(
@@ -409,18 +476,20 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                 it.copy(
                     activeMemoId = null,
                     screen = Screen.LIST,
-                    snackbarMessage = "完全に削除しました（次回同期で反映）"
+                    snackbarMessage = "完全に削除しました"
                 )
             }
-            scheduleAutoSyncDebounced(delayMs = 300L)
+            if (app.prefs.autoSyncEnabled) {
+                syncNow(manual = false)
+            }
         }
     }
 
-    private fun mutateActiveMemo(
-        immediateSync: Boolean = false,
+    private suspend fun mutateMemoLocal(
+        memoId: String,
         transform: (MemoEntity) -> MemoEntity
     ) {
-        val current = _uiState.value.activeMemo ?: return
+        val current = app.database.memoDao().getById(memoId) ?: return
         val transformed = transform(current)
         if (transformed == current) return
 
@@ -429,44 +498,41 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
         } else {
             SyncState.PENDING_UPDATE
         }
-        // 初回編集時の確定 revision を保持して競合判定に使う
         val keepBaseRev = if (current.syncState == SyncState.SYNCED) {
             current.revision
         } else {
             current.baseRevision
         }
-        val updated = transformed.copy(
-            updatedAt = Instant.now().toString(),
-            syncState = nextSyncState,
-            baseRevision = keepBaseRev
+        app.database.memoDao().upsert(
+            transformed.copy(
+                updatedAt = Instant.now().toString(),
+                syncState = nextSyncState,
+                baseRevision = keepBaseRev
+            )
         )
-
-        viewModelScope.launch {
-            app.database.memoDao().upsert(updated)
-            scheduleAutoSyncDebounced(delayMs = if (immediateSync) 400L else 1200L)
-        }
     }
 
-    private fun scheduleAutoSyncDebounced(delayMs: Long = 1200L) {
-        // 圏外でも復帰時に確実に自動同期されるよう WorkManager にも予約
-        app.syncScheduler.scheduleOnNetworkReconnect()
-
-        if (!app.prefs.autoSyncEnabled) return
-        autoSyncDebounceJob?.cancel()
-        autoSyncDebounceJob = viewModelScope.launch {
-            delay(delayMs)
-            syncNow(manual = false)
+    /**
+     * エディタ画面から手動同期ボタンを押したとき：入力中テキストを保存してから即時同期
+     */
+    fun flushAndSyncManual(memoId: String, title: String, content: String) {
+        viewModelScope.launch {
+            persistDraftInternal(memoId, title, content)
+            syncNow(manual = true)
         }
     }
 
     fun syncNow(manual: Boolean) {
         val userId = app.prefs.activeUserId
-        if (userId.isBlank() || _uiState.value.isSyncing) return
+        if (userId.isBlank()) return
+        if (!manual && _uiState.value.isSyncing) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true, syncStatusText = "同期中...") }
             try {
-                val outcome = app.syncEngine.sync(userId)
+                val outcome = app.syncEngine.sync(userId = userId, waitIfBusy = manual)
+                if (outcome.skippedBusy) return@launch
+
                 val nowIso = Instant.now().toString()
                 if (outcome.success) {
                     app.prefs.lastSyncAt = nowIso
@@ -487,6 +553,7 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                     }
                 } else {
                     app.prefs.lastSyncMessage = outcome.message
+                    app.syncScheduler.scheduleOnNetworkReconnect()
                     _uiState.update {
                         it.copy(
                             syncStatusText = outcome.message,
@@ -494,14 +561,15 @@ class MemoViewModel(private val app: MemoApp) : ViewModel() {
                         )
                     }
                 }
-            } catch (e: Exception) {
-                val msg = "オフライン（ローカル保存済み・接続時に自動同期）"
+            } catch (_: Exception) {
+                val msg = "オフライン（端末保存済み・接続復帰時に自動同期）"
                 app.prefs.lastSyncMessage = msg
+                // 同期失敗時（オフライン時）のみ WorkManager に電波復帰待ちを予約
                 app.syncScheduler.scheduleOnNetworkReconnect()
                 _uiState.update {
                     it.copy(
                         syncStatusText = msg,
-                        snackbarMessage = if (manual) "オフラインのため同期できませんでした（接続時に自動同期します）" else it.snackbarMessage
+                        snackbarMessage = if (manual) "オフラインのため同期できませんでした（接続復帰時に自動同期します）" else it.snackbarMessage
                     )
                 }
             } finally {

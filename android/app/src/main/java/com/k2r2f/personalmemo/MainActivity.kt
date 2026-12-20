@@ -7,13 +7,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.k2r2f.personalmemo.ui.MemoEditorScreen
 import com.k2r2f.personalmemo.ui.MemoListScreen
@@ -35,10 +35,18 @@ class MainActivity : ComponentActivity() {
             val uiState by vm.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
-            // フォアグラウンド復帰時に自動同期（設定ONかつユーザー選択済みのとき）
-            LaunchedEffect(lifecycleOwner) {
-                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    vm.onAppForegrounded()
+            // ON_START（一覧画面復帰時）と ON_STOP（アプリを閉じた時）の区切り同期
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> vm.onAppForegrounded()
+                        Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
                 }
             }
 
@@ -58,15 +66,14 @@ class MainActivity : ComponentActivity() {
                         uiState.screen == MemoViewModel.Screen.EDITOR && uiState.activeMemo != null -> {
                             MemoEditorScreen(
                                 uiState = uiState,
-                                onBackToList = vm::navigateToList,
-                                onTitleChange = vm::updateActiveTitle,
-                                onContentChange = vm::updateActiveContent,
+                                onBackToList = vm::leaveEditorToList,
+                                onSaveDraftLocal = vm::saveDraftLocal,
                                 onTogglePin = vm::toggleActivePin,
                                 onTogglePrivacy = vm::toggleActivePrivacy,
                                 onArchive = vm::archiveActiveMemo,
                                 onRestore = vm::restoreActiveMemo,
                                 onDeleteForever = vm::deleteActiveMemoForever,
-                                onSyncNow = { vm.syncNow(manual = true) },
+                                onSyncManual = vm::flushAndSyncManual,
                                 onClearSnackbar = vm::clearSnackbar
                             )
                         }

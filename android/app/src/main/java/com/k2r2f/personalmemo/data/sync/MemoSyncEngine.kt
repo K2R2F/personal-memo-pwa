@@ -10,6 +10,7 @@ import com.k2r2f.personalmemo.data.remote.RemoteMemo
 import com.k2r2f.personalmemo.data.remote.SyncBatchRequest
 import com.k2r2f.personalmemo.data.remote.SyncOperation
 import com.k2r2f.personalmemo.data.remote.SyncOperationMemo
+import kotlinx.coroutines.sync.Mutex
 import java.time.Instant
 
 /**
@@ -63,32 +64,58 @@ data class SyncOutcome(
     val pushedCount: Int = 0,
     val pulledCount: Int = 0,
     val reassignments: List<NumberReassignment> = emptyList(),
-    val syncedLastMemoId: String = ""
+    val syncedLastMemoId: String = "",
+    val skippedBusy: Boolean = false
 )
 
 /**
- * 枝番競合管理付き 同期エンジン
+ * 枝番競合管理付き 同期エンジン（Mutex排他制御＋同期中の追い打ち編集保護）
  *
  * 【同期フロー】
+ * 0. Mutex 排他ロック取得（ViewModel と WorkManager の二重同時実行による自己競合を物理防止）
  * 1. Googleスプシを読む（bootstrap）→ 既存メモ一覧と使用済み番号を把握
- * 2. アプリ側の未同期メモと番号の競合をチェック
+ * 2. アプリ側の未同期メモと番号の競合をチェック（送信時点の updatedAt スナップショットを記録）
  *    - 競合なし：そのままの番号で送信
  *    - 競合あり：既存番号は絶対上書きせず、空き枝番（5 -> 5-1, 5-2...）を決定し、
  *      本文末尾に「※競合元番号: 5」を追記、アプリ側の番号も先に枝番へ更新（5の席を空ける）
  * 3. スプシへ一括保存（syncBatch）
- * 4. スプシ側の原本（例: 5）を含む最新全メモを Android ローカルDBへ取り込む（Pull）
+ * 4. 同期中に追い打ち編集されたローカルメモは絶対に上書きせず、baseRevision のみ最新化して保持。
+ *    それ以外のスプシ原本（例: 5）を含む最新全メモを Android ローカルDBへ取り込む（Pull）
  */
 class MemoSyncEngine(
     private val api: MemoApi,
     private val store: LocalSyncStore,
     private val idGenerator: () -> String = { BranchNumberResolver.generateMemoId() }
 ) {
+    private val syncMutex = Mutex()
 
-    suspend fun sync(userId: String): SyncOutcome {
+    suspend fun sync(userId: String, waitIfBusy: Boolean = false): SyncOutcome {
         if (userId.isBlank()) {
             return SyncOutcome(success = false, message = "ユーザーが選択されていません")
         }
 
+        val acquired = if (waitIfBusy) {
+            syncMutex.lock()
+            true
+        } else {
+            syncMutex.tryLock()
+        }
+        if (!acquired) {
+            return SyncOutcome(
+                success = true,
+                message = "別の同期処理を実行中です",
+                skippedBusy = true
+            )
+        }
+
+        return try {
+            syncLocked(userId)
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun syncLocked(userId: String): SyncOutcome {
         // ---- Step 1: Google スプシを読む（現在の既存メモ・番号台帳を取得） ----
         val initialBootstrap = api.bootstrap(userId)
         if (!initialBootstrap.ok) {
@@ -107,17 +134,18 @@ class MemoSyncEngine(
         }
 
         val pendingMemos = store.getPendingMemos()
+        // 送信開始時点の updatedAt を記録（同期通信中の追い打ち編集を検知するため）
+        val sentSnapshotUpdatedAt = pendingMemos.associate { it.memoId to it.updatedAt }
+
         val operations = mutableListOf<SyncOperation>()
         val reassignments = mutableListOf<NumberReassignment>()
         val preMovedLocals = mutableListOf<MemoEntity>()
-        val deletedIds = mutableListOf<String>()
 
         // ---- Step 2: アプリ側の未同期メモと番号競合・同時編集競合をチェック ----
         for (local in pendingMemos) {
             when (local.syncState) {
                 SyncState.PENDING_DELETE -> {
                     operations.add(SyncOperation(op = "DELETE", memoId = local.memoId))
-                    deletedIds.add(local.memoId)
                 }
 
                 SyncState.PENDING_CREATE -> {
@@ -129,11 +157,9 @@ class MemoSyncEngine(
                     val ownerUsed = usedNosByOwner.getOrPut(local.ownerId) { mutableSetOf() }
                     val desiredNo = local.userMemoNo.trim()
                     val resolvedMemo = if (desiredNo.isNotBlank() && !ownerUsed.contains(desiredNo)) {
-                        // 競合なし：そのままの番号で保存
                         ownerUsed.add(desiredNo)
                         local
                     } else {
-                        // 競合あり：既存番号（例: 5）は絶対上書きせず枝番（例: 5-1）へ退避
                         val originNo = desiredNo.ifBlank { "1" }
                         val branchNo = BranchNumberResolver.allocateBranchNo(originNo, ownerUsed)
                         ownerUsed.add(branchNo)
@@ -155,7 +181,6 @@ class MemoSyncEngine(
                         )
                     }
 
-                    // アプリ側の番号も先に枝番へ更新（元の 5 の席を空ける）
                     if (resolvedMemo.userMemoNo != local.userMemoNo || resolvedMemo.content != local.content) {
                         store.updateLocalMemo(resolvedMemo)
                         preMovedLocals.add(resolvedMemo)
@@ -173,7 +198,6 @@ class MemoSyncEngine(
                 SyncState.PENDING_UPDATE -> {
                     val serverMemo = remoteById[local.memoId]
                     if (serverMemo == null) {
-                        // サーバー側で見つからない場合は新規として安全に再登録（既存番号と被れば枝番）
                         val ownerUsed = usedNosByOwner.getOrPut(local.ownerId) { mutableSetOf() }
                         val targetNo = if (!ownerUsed.contains(local.userMemoNo)) {
                             ownerUsed.add(local.userMemoNo)
@@ -259,6 +283,7 @@ class MemoSyncEngine(
 
         // ---- Step 3: 変更があればスプシへ一括保存（syncBatch） ----
         val finalRemoteMemos: List<RemoteMemo>
+        val confirmedDeletedIds = mutableSetOf<String>()
         val finalRemoteUser = if (operations.isNotEmpty() || lastMemoPayload != null) {
             val batchResp = api.syncBatch(
                 SyncBatchRequest(
@@ -273,8 +298,10 @@ class MemoSyncEngine(
                     message = "スプシ保存エラー: ${batchResp.error ?: "不明なエラー"}"
                 )
             }
-            // 万一 Step 1〜3 の間にサーバー側で追加の枝番退避が起きた場合も反映
             batchResp.results.forEach { res ->
+                if (res.op == "DELETE" && res.status == "DELETED") {
+                    confirmedDeletedIds.add(res.memoId)
+                }
                 if (res.reassignedFrom.isNotBlank() && res.assignedUserMemoNo.isNotBlank()) {
                     val alreadyRecorded = reassignments.any { it.memoId == res.memoId }
                     if (!alreadyRecorded) {
@@ -295,30 +322,74 @@ class MemoSyncEngine(
             initialBootstrap.user
         }
 
-        // ---- Step 4: スプシ原本（例: 5）を含む最新全メモを Android DB へ原子取り込み ----
-        val remoteEntities = finalRemoteMemos.map { it.toSyncedEntity() }
-        val keepIds = remoteEntities.map { it.memoId }
+        // ---- Step 4: 同期中の削除・追い打ち編集を保護しつつ、スプシ原本を含む最新全メモを取り込む ----
+        val currentLocalsById = store.getAllLocalMemos().associateBy { it.memoId }
+
+        val mergedEntities = finalRemoteMemos
+            .filterNot { it.memoId in confirmedDeletedIds }
+            .map { remote ->
+                val remoteEntity = remote.toSyncedEntity()
+                val liveLocal = currentLocalsById[remote.memoId]
+                val sentAt = sentSnapshotUpdatedAt[remote.memoId]
+
+                // 最優先ガード: ローカルで完全削除待ち（PENDING_DELETE）のメモは絶対に復活させない
+                if (liveLocal != null && liveLocal.syncState == SyncState.PENDING_DELETE) {
+                    return@map liveLocal
+                }
+
+                // ケースA: 送信したメモが、通信中にローカルでさらに追い打ち編集（またはゴミ箱移動）された
+                val editedDuringFlight = liveLocal != null &&
+                    sentAt != null &&
+                    liveLocal.updatedAt != sentAt
+
+                // ケースB: 今回の送信対象外だったメモが、通信中にローカルで編集開始された
+                val newlyDirtiedDuringFlight = liveLocal != null &&
+                    sentAt == null &&
+                    liveLocal.syncState != SyncState.SYNCED
+
+                when {
+                    editedDuringFlight && liveLocal != null -> {
+                        // ローカルの新しい文字・ゴミ箱状態を絶対に消さず、サーバー確定済みの revision と userMemoNo だけ引き継ぐ
+                        liveLocal.copy(
+                            userMemoNo = remoteEntity.userMemoNo,
+                            revision = remoteEntity.revision,
+                            baseRevision = remoteEntity.revision,
+                            syncState = SyncState.PENDING_UPDATE
+                        )
+                    }
+                    newlyDirtiedDuringFlight && liveLocal != null -> {
+                        liveLocal
+                    }
+                    else -> remoteEntity
+                }
+            }
+
+        val keepIds = mergedEntities.map { it.memoId }
 
         // 先に退避・更新済みのメモを確定させ、続いてスプシ原本（例: 5）を含め全件反映
-        val prioritizedUpdated = remoteEntities.filter { rm ->
+        val prioritizedUpdated = mergedEntities.filter { rm ->
             preMovedLocals.any { it.memoId == rm.memoId } ||
                 operations.any { it.memoId == rm.memoId }
         }
         val prioritizedIds = prioritizedUpdated.map { it.memoId }.toSet()
-        val remainingPulls = remoteEntities.filterNot { it.memoId in prioritizedIds }
+        val remainingPulls = mergedEntities.filterNot { it.memoId in prioritizedIds }
 
         store.applySyncSnapshot(
             updatedLocalMemos = prioritizedUpdated,
-            deletedIds = deletedIds,
+            deletedIds = confirmedDeletedIds.toList(),
             remoteMemosToPull = remainingPulls,
             allRemoteKeepIds = keepIds
         )
 
         // ---- Step 5: ユーザー情報＆最後に開いたメモの同期 ----
-        val syncedLastMemoId = resolveSyncedLastMemoId(localUser, finalRemoteUser)
+        val latestLocalUser = store.getUser(userId)
+        val syncedLastMemoId = resolveSyncedLastMemoId(latestLocalUser, finalRemoteUser)
         if (finalRemoteUser != null) {
+            val userChangedDuringFlight = latestLocalUser != null &&
+                localUser != null &&
+                latestLocalUser.lastOpenedAt != localUser.lastOpenedAt
             val mergedOpenedAt = pickNewerTimestamp(
-                localUser?.lastOpenedAt.orEmpty(),
+                latestLocalUser?.lastOpenedAt.orEmpty(),
                 finalRemoteUser.lastOpenedAt
             )
             store.upsertUser(
@@ -328,7 +399,7 @@ class MemoSyncEngine(
                     avatarColor = finalRemoteUser.avatarColor,
                     lastMemoId = syncedLastMemoId,
                     lastOpenedAt = mergedOpenedAt,
-                    lastMemoDirty = false
+                    lastMemoDirty = userChangedDuringFlight
                 )
             )
         }
@@ -338,15 +409,15 @@ class MemoSyncEngine(
                 val detail = reassignments.joinToString(", ") { "#${it.originalNo}→#${it.assignedBranchNo}" }
                 "同期完了（番号競合を枝番保存: $detail / スプシ原本も取得済）"
             }
-            operations.isNotEmpty() -> "同期完了（${operations.size}件を反映・全${remoteEntities.size}件同期済）"
-            else -> "同期完了（最新 ${remoteEntities.size}件）"
+            operations.isNotEmpty() -> "同期完了（${operations.size}件を反映・全${mergedEntities.size}件同期済）"
+            else -> "同期完了（最新 ${mergedEntities.size}件）"
         }
 
         return SyncOutcome(
             success = true,
             message = summaryMsg,
             pushedCount = operations.size,
-            pulledCount = remoteEntities.size,
+            pulledCount = mergedEntities.size,
             reassignments = reassignments,
             syncedLastMemoId = syncedLastMemoId
         )
