@@ -39,16 +39,19 @@ object BranchNumberResolver {
     }
 
     /**
-     * 番号競合時の枝番採番。
-     * 例: "5" が使用済み -> "5-1"、"5-1" も使用済み -> "5-2" ...
+     * フラット枝番採番：
+     * - "5" が使用済み -> "5-1"、"5-1" も使用済み -> "5-2" ...
+     * - 既に枝番（"5-1"）が再競合した場合もルート "5" を基準に "5-2", "5-3"... を採番し、
+     *   "5-1-1" のような無限ネストを防ぐ。
      */
     fun allocateBranchNo(baseNo: String, usedNos: Set<String>): String {
         val cleanBase = baseNo.trim().ifEmpty { "1" }
+        val rootNo = cleanBase.substringBefore("-").ifEmpty { cleanBase }
         var suffix = 1
-        while (usedNos.contains("$cleanBase-$suffix")) {
+        while (usedNos.contains("$rootNo-$suffix")) {
             suffix += 1
         }
-        return "$cleanBase-$suffix"
+        return "$rootNo-$suffix"
     }
 
     /**

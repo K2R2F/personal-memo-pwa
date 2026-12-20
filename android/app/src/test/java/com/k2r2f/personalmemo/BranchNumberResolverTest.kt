@@ -16,6 +16,13 @@ class BranchNumberResolverTest {
     }
 
     @Test
+    fun allocateBranchNo_staysFlatWhenBranchItselfConflicts() {
+        // 5-1 がさらに競合しても 5-1-1 ではなくルート 5 基準の 5-2 になること
+        assertEquals("5-2", BranchNumberResolver.allocateBranchNo("5-1", setOf("5", "5-1")))
+        assertEquals("5-3", BranchNumberResolver.allocateBranchNo("5-2", setOf("5", "5-1", "5-2")))
+    }
+
+    @Test
     fun allocateNextSimpleNo_ignoresBranchNumbersAndIncrementsMaxInteger() {
         assertEquals("1", BranchNumberResolver.allocateNextSimpleNo(emptySet()))
         assertEquals("6", BranchNumberResolver.allocateNextSimpleNo(setOf("1", "2", "5", "5-1", "5-2")))

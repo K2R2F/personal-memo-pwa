@@ -39,6 +39,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_LAST_SYNC_MSG, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_LAST_SYNC_MSG, value).apply()
 
+    var lastSyncTrigger: String
+        get() = prefs.getString(KEY_LAST_SYNC_TRIGGER, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_LAST_SYNC_TRIGGER, value).apply()
+
     companion object {
         private const val PREFS_NAME = "personal_memo_prefs"
         private const val KEY_API_URL = "gas_api_url"
@@ -48,6 +52,7 @@ class AppPreferences(context: Context) {
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_LAST_SYNC_AT = "last_sync_at"
         private const val KEY_LAST_SYNC_MSG = "last_sync_message"
+        private const val KEY_LAST_SYNC_TRIGGER = "last_sync_trigger"
 
         const val DEFAULT_GAS_API_URL =
             "https://script.google.com/macros/s/AKfycbwQaqgUaebwzvpDjNkKcwwqFNskophfSB0UcVOq742wLaM3yqXtG2lAjg6MU7DKHIypFg/exec"

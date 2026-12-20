@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.k2r2f.personalmemo.BuildConfig
 
 @Composable
 fun SettingsDialog(
@@ -86,12 +87,19 @@ fun SettingsDialog(
                 }
 
                 if (uiState.lastSyncAt.isNotBlank()) {
+                    val triggerPart = if (uiState.lastSyncTrigger.isNotBlank()) " [${uiState.lastSyncTrigger}]" else ""
                     Text(
-                        text = "最終同期: ${formatDisplayTime(uiState.lastSyncAt)}",
+                        text = "最終同期: ${formatDisplayTime(uiState.lastSyncAt)}$triggerPart",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                Text(
+                    text = "アプリバージョン: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {

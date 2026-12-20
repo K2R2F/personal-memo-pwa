@@ -217,10 +217,12 @@ fun MemoListScreen(
                 }
             }
 
-            if (uiState.syncStatusText.isNotBlank()) {
+            if (uiState.syncStatusText.isNotBlank() || uiState.lastSyncAt.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
+                val triggerPart = if (uiState.lastSyncTrigger.isNotBlank()) " [${uiState.lastSyncTrigger}]" else ""
+                val timePart = if (uiState.lastSyncAt.isNotBlank()) "${formatDisplayTime(uiState.lastSyncAt)}$triggerPart ・ " else ""
                 Text(
-                    text = uiState.syncStatusText,
+                    text = timePart + uiState.syncStatusText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

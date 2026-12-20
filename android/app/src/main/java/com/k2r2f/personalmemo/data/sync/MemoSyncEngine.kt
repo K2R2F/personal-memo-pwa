@@ -65,33 +65,37 @@ data class SyncOutcome(
     val pulledCount: Int = 0,
     val reassignments: List<NumberReassignment> = emptyList(),
     val syncedLastMemoId: String = "",
-    val skippedBusy: Boolean = false
+    val skippedBusy: Boolean = false,
+    val skippedEditing: Boolean = false
 )
 
 /**
- * 枝番競合管理付き 同期エンジン（Mutex排他制御＋同期中の追い打ち編集保護）
- *
- * 【同期フロー】
- * 0. Mutex 排他ロック取得（ViewModel と WorkManager の二重同時実行による自己競合を物理防止）
- * 1. Googleスプシを読む（bootstrap）→ 既存メモ一覧と使用済み番号を把握
- * 2. アプリ側の未同期メモと番号の競合をチェック（送信時点の updatedAt スナップショットを記録）
- *    - 競合なし：そのままの番号で送信
- *    - 競合あり：既存番号は絶対上書きせず、空き枝番（5 -> 5-1, 5-2...）を決定し、
- *      本文末尾に「※競合元番号: 5」を追記、アプリ側の番号も先に枝番へ更新（5の席を空ける）
- * 3. スプシへ一括保存（syncBatch）
- * 4. 同期中に追い打ち編集されたローカルメモは絶対に上書きせず、baseRevision のみ最新化して保持。
- *    それ以外のスプシ原本（例: 5）を含む最新全メモを Android ローカルDBへ取り込む（Pull）
+ * 枝番競合管理付き 同期エンジン（Mutex排他制御＋編集中ブロック＋追い打ち編集・削除保護）
  */
 class MemoSyncEngine(
     private val api: MemoApi,
     private val store: LocalSyncStore,
+    private val isEditingProvider: () -> Boolean = { false },
     private val idGenerator: () -> String = { BranchNumberResolver.generateMemoId() }
 ) {
     private val syncMutex = Mutex()
 
-    suspend fun sync(userId: String, waitIfBusy: Boolean = false): SyncOutcome {
+    suspend fun sync(
+        userId: String,
+        waitIfBusy: Boolean = false,
+        isManual: Boolean = false
+    ): SyncOutcome {
         if (userId.isBlank()) {
             return SyncOutcome(success = false, message = "ユーザーが選択されていません")
+        }
+
+        // エディタ編集中は自動同期（WorkManager 含む）を完全ブロック（手動同期のみ許可）
+        if (!isManual && isEditingProvider()) {
+            return SyncOutcome(
+                success = true,
+                message = "編集中のため自動同期をスキップしました",
+                skippedEditing = true
+            )
         }
 
         val acquired = if (waitIfBusy) {
@@ -109,7 +113,15 @@ class MemoSyncEngine(
         }
 
         return try {
-            syncLocked(userId)
+            if (!isManual && isEditingProvider()) {
+                SyncOutcome(
+                    success = true,
+                    message = "編集中のため自動同期をスキップしました",
+                    skippedEditing = true
+                )
+            } else {
+                syncLocked(userId)
+            }
         } finally {
             syncMutex.unlock()
         }

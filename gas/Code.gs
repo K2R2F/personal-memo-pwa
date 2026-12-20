@@ -684,14 +684,16 @@ function collectUsedNosForOwner_(rows, ownerId) {
 }
 
 /**
- * 枝番採番：例 "5" が使用済みなら "5-1" -> "5-2" -> "5-3" ... の空き番号を返す
+ * フラット枝番採番：例 "5" や "5-1" が使用済みならルート "5" を基準に "5-1" -> "5-2" -> "5-3" ... を返す
  */
 function allocateBranchNo_(baseNo, usedMap) {
+  const cleanBase = String(baseNo || '1').trim() || '1';
+  const rootNo = cleanBase.split('-')[0] || cleanBase;
   let suffix = 1;
-  while (usedMap[baseNo + '-' + suffix]) {
+  while (usedMap[rootNo + '-' + suffix]) {
     suffix += 1;
   }
-  return baseNo + '-' + suffix;
+  return rootNo + '-' + suffix;
 }
 
 /**

@@ -35,11 +35,12 @@ class MainActivity : ComponentActivity() {
             val uiState by vm.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
-            // ON_START（一覧画面復帰時）と ON_STOP（アプリを閉じた時）の区切り同期
+            // ON_START（一覧復帰時自動同期）・ON_PAUSE（下書き即時ローカル保存）・ON_STOP（未同期WorkManager引き継ぎ）
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_START -> vm.onAppForegrounded()
+                        Lifecycle.Event.ON_PAUSE -> vm.onAppPaused()
                         Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
                         else -> Unit
                     }
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
                         uiState.screen == MemoViewModel.Screen.EDITOR && uiState.activeMemo != null -> {
                             MemoEditorScreen(
                                 uiState = uiState,
+                                onRegisterDraftProvider = vm::registerDraftProvider,
                                 onBackToList = vm::leaveEditorToList,
                                 onSaveDraftLocal = vm::saveDraftLocal,
                                 onTogglePin = vm::toggleActivePin,
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
                                 onSearchChange = vm::setSearchQuery,
                                 onOpenMemo = vm::openMemo,
                                 onCreateMemo = vm::createNewMemo,
-                                onSyncNow = { vm.syncNow(manual = true) },
+                                onSyncNow = { vm.syncNow(manual = true, trigger = "手動") },
                                 onSwitchUser = vm::switchUser,
                                 onOpenSettings = vm::openSettings,
                                 onClearSnackbar = vm::clearSnackbar

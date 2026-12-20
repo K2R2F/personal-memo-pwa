@@ -17,14 +17,24 @@ class SyncWorker(
         val userId = prefs.activeUserId
         if (userId.isBlank()) return Result.success()
 
+        // 編集中は裏からの自動同期を絶対に割り込ませない
+        if (app.isEditingInEditor) {
+            return Result.success()
+        }
+
         return try {
-            val outcome = app.syncEngine.sync(userId = userId, waitIfBusy = false)
-            if (outcome.skippedBusy) {
+            val outcome = app.syncEngine.sync(
+                userId = userId,
+                waitIfBusy = false,
+                isManual = false
+            )
+            if (outcome.skippedBusy || outcome.skippedEditing) {
                 return Result.success()
             }
             if (outcome.success) {
                 prefs.lastSyncAt = Instant.now().toString()
                 prefs.lastSyncMessage = outcome.message
+                prefs.lastSyncTrigger = "自動（バックグラウンド）"
                 Result.success()
             } else {
                 prefs.lastSyncMessage = outcome.message

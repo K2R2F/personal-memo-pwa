@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.k2r2f.personalmemo.BuildConfig
 import com.k2r2f.personalmemo.data.local.UserEntity
 
 private val SwatchColors = listOf(
@@ -87,7 +88,16 @@ fun UserSelectScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("マイ備忘録", fontWeight = FontWeight.Bold) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("マイ備忘録", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 actions = {
                     IconButton(onClick = onRefreshUsers) {
                         Icon(Icons.Default.Refresh, contentDescription = "ユーザー一覧を更新")

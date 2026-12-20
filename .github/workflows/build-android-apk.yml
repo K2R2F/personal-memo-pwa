@@ -30,15 +30,49 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Run unit tests (branch numbering & conflict sync)
+      - name: Extract app version
+        id: app_ver
+        run: |
+          VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected app version: v$VER"
+
+      - name: Prepare fixed signing keystore (if GitHub Secrets configured)
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/personal-memo-signing.jks
+            echo "KEYSTORE_PATH=/tmp/personal-memo-signing.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "mode=fixed-secret" >> "$GITHUB_OUTPUT"
+            echo "Fixed signing keystore enabled from GitHub Secrets."
+          else
+            echo "mode=default-debug" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets found; falling back to default debug keystore."
+          fi
+
+      - name: Run unit tests (branch numbering, editing guard & conflict sync)
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK artifact
+      - name: Rename APK with version
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/personal-memo-v${{ steps.app_ver.outputs.version }}.apk"
+          ls -lh dist/
+
+      - name: Upload versioned APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: personal-memo-android-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: personal-memo-v${{ steps.app_ver.outputs.version }}-apk
+          path: android/dist/personal-memo-v${{ steps.app_ver.outputs.version }}.apk
           retention-days: 90

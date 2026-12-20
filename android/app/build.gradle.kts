@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +7,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+val fixedKeystorePath = System.getenv("KEYSTORE_PATH").orEmpty()
+val fixedKeystorePassword = System.getenv("KEYSTORE_PASSWORD").orEmpty()
+val fixedKeyAlias = System.getenv("KEY_ALIAS").orEmpty()
+val fixedKeyPassword = System.getenv("KEY_PASSWORD").orEmpty()
+val hasFixedSigning = fixedKeystorePath.isNotBlank() &&
+    File(fixedKeystorePath).exists() &&
+    fixedKeystorePassword.isNotBlank() &&
+    fixedKeyAlias.isNotBlank() &&
+    fixedKeyPassword.isNotBlank()
 
 android {
     namespace = "com.k2r2f.personalmemo"
@@ -14,15 +26,34 @@ android {
         applicationId = "com.k2r2f.personalmemo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasFixedSigning) {
+            create("fixed") {
+                storeFile = File(fixedKeystorePath)
+                storePassword = fixedKeystorePassword
+                keyAlias = fixedKeyAlias
+                keyPassword = fixedKeyPassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasFixedSigning) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (hasFixedSigning) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -41,6 +72,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
